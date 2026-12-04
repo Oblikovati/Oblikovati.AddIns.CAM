@@ -54,14 +54,25 @@ func TestPathLength(t *testing.T) {
 }
 
 func TestPointSideOfLine(t *testing.T) {
-	// The upstream term is (pt.X-p1.X)(p2.Y-p1.Y) - (pt.Y-p2.Y)(p2.X-p1.X); for the x-axis
-	// p1(0,0)->p2(10,0) a point ABOVE evaluates negative and one BELOW positive. Ported as-is.
+	// Cross-product term (pt.X-p1.X)(p2.Y-p1.Y) - (pt.Y-p1.Y)(p2.X-p1.X): negative above/left,
+	// positive below/right, zero on the line (#149).
 	p1, p2 := clipper.IntPoint{X: 0, Y: 0}, clipper.IntPoint{X: 10, Y: 0}
 	if pointSideOfLine(p1, p2, clipper.IntPoint{X: 5, Y: 5}) >= 0 {
-		t.Fatal("point above the x-axis line should evaluate negative (upstream sign convention)")
+		t.Fatal("point above the x-axis line should evaluate negative")
 	}
 	if pointSideOfLine(p1, p2, clipper.IntPoint{X: 5, Y: -5}) <= 0 {
-		t.Fatal("point below the x-axis line should evaluate positive (upstream sign convention)")
+		t.Fatal("point below the x-axis line should evaluate positive")
+	}
+	// Diagonal line where p1.Y != p2.Y catches the pt.Y-p2.Y typo.
+	d1, d2 := clipper.IntPoint{X: 0, Y: 0}, clipper.IntPoint{X: 10, Y: 10}
+	if got := pointSideOfLine(d1, d2, clipper.IntPoint{X: 5, Y: 5}); got != 0 {
+		t.Fatalf("point on diagonal line should evaluate 0, got %g", got)
+	}
+	if pointSideOfLine(d1, d2, clipper.IntPoint{X: 5, Y: 10}) >= 0 {
+		t.Fatal("point left of diagonal line should evaluate negative")
+	}
+	if pointSideOfLine(d1, d2, clipper.IntPoint{X: 10, Y: 5}) <= 0 {
+		t.Fatal("point right of diagonal line should evaluate positive")
 	}
 }
 

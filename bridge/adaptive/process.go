@@ -36,7 +36,7 @@ func newRegionProcessor(s *solver, boundPaths, toolBoundPaths, initialClearedPat
 	if err != nil {
 		return nil, err
 	}
-	shrunk, err := clipper.Offset(tbp, clipper.Round, clipper.ClosedPolygon, -2, 0, 0)
+	shrunk, err := clipper.Offset(tbp, clipper.Round, clipper.ClosedPolygon, -3, 0, 0)
 	if err != nil {
 		return nil, err
 	}

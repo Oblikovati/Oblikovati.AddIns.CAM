@@ -11,9 +11,9 @@ package adaptive
 
 import "oblikovati.org/cam/bridge/clipper"
 
-// boundShrinkGuard shrinks the region boundary by a few units so rounding in the offset chain can
-// only ever shrink it — important when filtering out regions already covered by the cleared area.
-const boundShrinkGuard = 3
+// boundShrinkGuard shrinks the region boundary by ceil(3*sqrt(2)) = 5 units so rounding in the
+// offset chain can only ever shrink it when filtering out already-cleared regions (#149).
+const boundShrinkGuard = 5
 
 // Execute clears the regions bounded by paths (all in millimetres), leaving stockToLeave on the
 // walls and honouring any already-cleared area. It returns one Output per connected region (helix
@@ -70,9 +70,15 @@ func Execute(cfg Config, stockPaths, paths, clearedPaths []DPath) ([]Output, err
 		}
 	}
 
-	// 6) Tool bounds: offset each input path in by (toolRadius + finishOffset), carrying the Z tag so
-	// the finishing filter downstream can see which bounds came from a real wall.
-	toolBounds, err := perCurveOffset(inputPaths, inputPaths, -float64(s.toolRadiusScaled+s.finishPassOffsetScaled), false, true)
+	// 5e) Clear the Z=1 finishing tag on input vertices already inside the pre-cleared area so
+	// finishing passes do not re-cut pre-cleared walls (#149).
+	if len(initialCleared) > 0 {
+		clearTagInside(inputPaths, initialCleared)
+	}
+
+	// 6) Tool bounds: unified Clipper2 offset by -(toolRadius + finishOffset) preserving Z=1 wall
+	// tags so overlapping island offsets merge cleanly without self-intersection (#149).
+	toolBounds, err := clipper.OffsetPreserveZ(inputPaths, clipper.Round, clipper.ClosedPolygon, -float64(s.toolRadiusScaled+s.finishPassOffsetScaled), 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +89,7 @@ func Execute(cfg Config, stockPaths, paths, clearedPaths []DPath) ([]Output, err
 // outside the stock — the reversed, slightly-shrunk stock (stockRev) plus the stock grown outward by
 // an overshoot — and unions it into the input paths and the cleared area, tagged Z=0 (a stock
 // boundary that needs no finishing). The cleared-area overshoot grows far larger so the tool may
-// travel well past the stock edge. Exact port.
+// travel well past the stock edge.
 func (s *solver) applyStockOvershoot(inputPaths, stockInputPaths, initialCleared clipper.Paths) (clipper.Paths, clipper.Paths, error) {
 	stockRev, err := clipper.Offset(stockInputPaths, clipper.Round, clipper.ClosedPolygon, -2, 0, 0)
 	if err != nil {
@@ -96,7 +102,9 @@ func (s *solver) applyStockOvershoot(inputPaths, stockInputPaths, initialCleared
 	if err != nil {
 		return nil, nil, err
 	}
-	newInputs, err := clipper.Unite(inputPaths, concatPaths(stockRev, outsideInputs))
+	frame := concatPaths(stockRev, outsideInputs)
+	tagZ(frame, 0)
+	newInputs, err := clipper.BooleanPropagateZ1(clipper.Union, clipper.EvenOdd, inputPaths, true, frame, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,6 +118,17 @@ func (s *solver) applyStockOvershoot(inputPaths, stockInputPaths, initialCleared
 		return nil, nil, err
 	}
 	return newInputs, newCleared, nil
+}
+
+// clearTagInside zeroes the Z finishing tag on any vertex strictly inside the pre-cleared region.
+func clearTagInside(paths, cleared clipper.Paths) {
+	for i := range paths {
+		for j := range paths[i] {
+			if isPointWithinCutRegion(cleared, paths[i][j]) {
+				paths[i][j].Z = 0
+			}
+		}
+	}
 }
 
 // concatPaths joins two path sets into one (the two clip sets the upstream adds separately to a
@@ -128,16 +147,6 @@ func tagZ(paths clipper.Paths, z int64) {
 	}
 }
 
-// pathHasZ1 reports whether any vertex of the path carries the Z=1 finishing tag.
-func pathHasZ1(path clipper.Path) bool {
-	for _, p := range path {
-		if p.Z == 1 {
-			return true
-		}
-	}
-	return false
-}
-
 // clearRegions walks the connected components of the tool bounds (each exterior ring with its
 // direct-child holes), builds the boundary and finishing paths for each, skips any already covered
 // by the cleared area, and clears it. Exact port of the region loop (steps 7–10).
@@ -149,9 +158,9 @@ func (s *solver) clearRegions(toolBounds, stockInputPaths, initialCleared clippe
 			continue // a hole, not an exterior boundary
 		}
 		currentTBP := directChildRegion(current, toolBounds, nesting)
-		// 8) Finishing pass: offset only the bounds that came from a real wall (Z=1), skipping the
-		// stock-overshoot boundaries, so the finish cut never runs along the artificial stock frame.
-		finishingPass, err := perCurveOffset(currentTBP, toolBounds, float64(s.finishPassOffsetScaled), true, false)
+		// 8) Finishing pass: unified Clipper2 offset by +finishPassOffsetScaled preserving Z=1 wall
+		// tags; finishingPass filters out Z=0 stock-overshoot edges (#149).
+		finishingPass, err := clipper.OffsetPreserveZ(currentTBP, clipper.Round, clipper.ClosedPolygon, float64(s.finishPassOffsetScaled), 0, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -253,43 +262,6 @@ func fixOrientation(inputPaths clipper.Paths) {
 			clipper.ReversePath(inputPaths[i])
 		}
 	}
-}
-
-// perCurveOffset offsets each path individually by delta scaled by its nesting direction (+1 for
-// exterior, −1 for holes), restoring the source orientation on the result. Offsetting per curve
-// (rather than the whole set) matches the upstream, which does it that way because Clipper drops the
-// Z tag on a set offset. reference supplies the nesting context.
-//
-// onlyFinishing skips any path with no Z=1 vertex — the step-8 finishing-pass filter, so a stock
-// boundary (all Z=0) is never finished. keepZ1 re-stamps the offset result Z=1 when the source path
-// carried the tag — the step-6 tag carry, so the finishing filter can still see it downstream.
-func perCurveOffset(paths, reference clipper.Paths, delta float64, onlyFinishing, keepZ1 bool) (clipper.Paths, error) {
-	var out clipper.Paths
-	for _, path := range paths {
-		hasZ1 := pathHasZ1(path)
-		if onlyFinishing && !hasZ1 {
-			continue
-		}
-		orientation := clipper.Orientation(path)
-		direction := -1.0
-		if getPathNestingLevel(path, reference)%2 == 1 {
-			direction = 1.0
-		}
-		res, err := clipper.Offset(clipper.Paths{path}, clipper.Round, clipper.ClosedPolygon, delta*direction, 0, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range res {
-			if clipper.Orientation(p) != orientation {
-				clipper.ReversePath(p)
-			}
-			if keepZ1 && hasZ1 {
-				tagZ(clipper.Paths{p}, 1)
-			}
-			out = append(out, p)
-		}
-	}
-	return out, nil
 }
 
 // scalePath converts a millimetre contour into the integer working plane.

@@ -244,14 +244,41 @@ func popPathWithClosestPoint(paths clipper.Paths, p1 clipper.IntPoint, extraDist
 		}
 	}
 	closestPath := paths[closestPathIndex]
-	for extraDistanceAround > 0 {
-		nexti := (closestPointIndex + 1) % len(closestPath)
-		extraDistanceAround -= math.Sqrt(distanceSqrd(closestPath[closestPointIndex], closestPath[nexti]))
+	n := len(closestPath)
+	if n == 0 {
+		remaining := append(clipper.Paths(nil), paths[:closestPathIndex]...)
+		remaining = append(remaining, paths[closestPathIndex+1:]...)
+		return nil, remaining, false
+	}
+	var startPt *clipper.IntPoint
+	for steps := 0; extraDistanceAround > 0 && steps < n; steps++ {
+		nexti := (closestPointIndex + 1) % n
+		segLen := math.Sqrt(distanceSqrd(closestPath[closestPointIndex], closestPath[nexti]))
+		if segLen <= 0 {
+			closestPointIndex = nexti
+			continue
+		}
+		if segLen > extraDistanceAround {
+			// Linearly interpolate along the long edge instead of overshooting it (#149).
+			t := extraDistanceAround / segLen
+			p0, p1 := closestPath[closestPointIndex], closestPath[nexti]
+			interp := clipper.IntPoint{
+				X: p0.X + int64(float64(p1.X-p0.X)*t),
+				Y: p0.Y + int64(float64(p1.Y-p0.Y)*t),
+			}
+			startPt = &interp
+			closestPointIndex = nexti
+			break
+		}
+		extraDistanceAround -= segLen
 		closestPointIndex = nexti
 	}
-	result := make(clipper.Path, 0, len(closestPath))
-	for i := 0; i < len(closestPath); i++ {
-		result = append(result, closestPath[(closestPointIndex+i)%len(closestPath)])
+	result := make(clipper.Path, 0, n+1)
+	if startPt != nil {
+		result = append(result, *startPt)
+	}
+	for i := 0; i < n; i++ {
+		result = append(result, closestPath[(closestPointIndex+i)%n])
 	}
 	remaining := append(clipper.Paths(nil), paths[:closestPathIndex]...)
 	remaining = append(remaining, paths[closestPathIndex+1:]...)
@@ -259,10 +286,28 @@ func popPathWithClosestPoint(paths clipper.Paths, p1 clipper.IntPoint, extraDist
 }
 
 // cleanPath simplifies a single path (collinear/near-coincident removal) while preserving its
-// original start and end points and orientation. Exact port of CleanPath.
+// original start and end points and orientation. Uses open-path simplification when the endpoints
+// differ so open toolpath segments are never rotated or closed (#149).
 func cleanPath(inp clipper.Path, tolerance float64) clipper.Path {
 	if len(inp) < 3 {
 		return append(clipper.Path(nil), inp...)
+	}
+	isClosed := distanceSqrd(inp[0], inp[len(inp)-1]) <= samePointTolSqrdScaled
+	if !isClosed {
+		out, err := clipper.SimplifyPath(inp, tolerance, false)
+		if err != nil {
+			out = append(clipper.Path(nil), inp...)
+		}
+		if len(out) < 2 {
+			return clipper.Path{inp[0], inp[len(inp)-1]}
+		}
+		if distanceSqrd(out[0], inp[0]) > samePointTolSqrdScaled {
+			out = prependReversed(out, clipper.Path{inp[0]})
+		}
+		if distanceSqrd(out[len(out)-1], inp[len(inp)-1]) > samePointTolSqrdScaled {
+			out = append(out, inp[len(inp)-1])
+		}
+		return out
 	}
 	tmp := clipper.CleanPolygon(inp, tolerance)
 	size := len(tmp)

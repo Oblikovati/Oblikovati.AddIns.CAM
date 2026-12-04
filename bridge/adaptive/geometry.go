@@ -57,7 +57,7 @@ func pathLength(path clipper.Path) float64 {
 // pointSideOfLine returns the signed area term of (p1,p2,pt): positive on one side of the line
 // p1→p2, negative on the other, zero on it.
 func pointSideOfLine(p1, p2, pt clipper.IntPoint) float64 {
-	return float64((pt.X-p1.X)*(p2.Y-p1.Y) - (pt.Y-p2.Y)*(p2.X-p1.X))
+	return float64((pt.X-p1.X)*(p2.Y-p1.Y) - (pt.Y-p1.Y)*(p2.X-p1.X))
 }
 
 // angle3Points is the turning angle at p2 of the path p1→p2→p3, in [0, π].

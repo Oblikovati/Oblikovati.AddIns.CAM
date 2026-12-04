@@ -81,3 +81,32 @@ func TestAdaptiveOpSolverTooSmallErrors(t *testing.T) {
 		t.Fatal("a region smaller than the tool must error under the solver too")
 	}
 }
+
+// TestAdaptiveOpSolverHelicalEntryAndStepOver verifies G3 helical entry ramps are emitted instead
+// of vertical plunges and StepOver >= 0.5 is not doubled past 100% engagement (#149).
+func TestAdaptiveOpSolverHelicalEntryAndStepOver(t *testing.T) {
+	op := &AdaptiveOp{
+		OpBase:   OpBase{OpLabel: "Adaptive", IsActive: true, ClearanceHeight: 15, SafeHeight: 2, StartDepth: 0, FinalDepth: -4},
+		StepOver: 0.5,
+		StepDown: 2,
+		Boundary: squarePoly(30),
+	}
+	path, err := op.Execute(millJob(6))
+	if err != nil {
+		t.Fatalf("Execute StepOver=0.5: %v", err)
+	}
+	g3Helix := 0
+	for _, c := range path.Commands {
+		if c.Name == "G3" {
+			if _, hasZ := c.Params["Z"]; hasZ {
+				g3Helix++
+			}
+		}
+	}
+	if g3Helix == 0 {
+		t.Fatal("adaptive clearing should emit G3 helical entry ramps, got 0")
+	}
+	if f := adaptiveStepOverFactor(0.5); f != 0.5 {
+		t.Errorf("adaptiveStepOverFactor(0.5) = %g, want 0.5", f)
+	}
+}
