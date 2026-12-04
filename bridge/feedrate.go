@@ -23,9 +23,10 @@ func ApplyFeedRates(path gcode.Path, tc ToolController, scale float64) gcode.Pat
 	out := make([]gcode.Command, len(path.Commands))
 	feedPerRev := false
 	for i, c := range path.Commands {
-		if c.Name == "G95" {
+		switch c.Name {
+		case "G95":
 			feedPerRev = true
-		} else if c.Name == "G94" {
+		case "G94":
 			feedPerRev = false
 		}
 		out[i] = withMissingFeed(c, vert, horiz, feedPerRev)
