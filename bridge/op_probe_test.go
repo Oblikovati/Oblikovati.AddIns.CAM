@@ -156,4 +156,42 @@ func TestCornerProbePoints(t *testing.T) {
 	if pts[1].Target.X <= pts[1].Approach.X {
 		t.Errorf("X edge probe should move toward +X: %+v", pts[1])
 	}
+	// post-zero midZ for stock Z=[-10, 0] is -5 (height 10 / 2 below zeroed top).
+	if pts[1].Approach.Z != -5 || pts[2].Approach.Z != -5 {
+		t.Errorf("post-zero midZ should be -5, got X=%g Y=%g", pts[1].Approach.Z, pts[2].Approach.Z)
+	}
+}
+
+// TestProbeJobsNeverStartSpindle verifies corner, bore, boss, and tool-length probe jobs never
+// emit M3 or M4 spindle-start commands (#144).
+func TestProbeJobsNeverStartSpindle(t *testing.T) {
+	runs := []struct {
+		name string
+		fn   func(*Engine) (*JobResult, error)
+	}{
+		{"corner", func(e *Engine) (*JobResult, error) { return e.RunProbeJobOnHost(0) }},
+		{"bore", func(e *Engine) (*JobResult, error) { return e.RunBoreProbeJobOnHost(0) }},
+		{"boss", func(e *Engine) (*JobResult, error) { return e.RunBossProbeJobOnHost(0) }},
+		{"tool-length", func(e *Engine) (*JobResult, error) { return e.RunToolLengthProbeJobOnHost(0) }},
+	}
+	for _, r := range runs {
+		res, err := r.fn(NewEngine(&recordingHost{}))
+		if err != nil {
+			t.Fatalf("%s probe failed: %v", r.name, err)
+		}
+		for _, bad := range []string{"M3 ", "M03", "M4 ", "M04"} {
+			if containsToken(res.GCode, bad) {
+				t.Errorf("%s probe must never spin the spindle (found %q):\n%s", r.name, bad, res.GCode)
+			}
+		}
+	}
+}
+
+func containsToken(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

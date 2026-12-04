@@ -8,32 +8,44 @@ import (
 	"oblikovati.org/cam/bridge/gcode"
 )
 
-// TestToolLengthProbe checks the cycle probes down at the setter and sets the tool-length offset
-// (G10 L1) for the given tool at the setter top.
+// TestToolLengthProbe checks the cycle stops spindle (M5), cancels TLO (G49), rapids in machine
+// coordinates (G53), probes down at the setter, sets TLO relative to the probed position (G10 L10),
+// and reactivates G43 H<n>, lifting clearance above setterTop when stock clearance is low (#144).
 func TestToolLengthProbe(t *testing.T) {
-	cmds, err := GenerateToolLengthProbe(-50, -50, 25, 3, ProbeParams{ClearanceZ: 60, ProbeFeed: 40})
+	cmds, err := GenerateToolLengthProbe(-50, -50, 25, 3, ProbeParams{ClearanceZ: 10, ProbeFeed: 40})
 	if err != nil {
 		t.Fatalf("GenerateToolLengthProbe: %v", err)
 	}
+	var hasM5, hasG49, hasG53, hasG43 bool
 	var probe, set gcode.Command
 	for _, c := range cmds {
 		switch c.Name {
+		case "M5":
+			hasM5 = true
+		case "G49":
+			hasG49 = true
+		case "G53 G0":
+			hasG53 = true
+		case "G43":
+			hasG43 = c.Params["H"] == 3
 		case "G38.2":
 			probe = c
 		case "G10":
 			set = c
 		}
 	}
-	if probe.Name == "" || probe.Params["F"] != 40 {
-		t.Errorf("expected a G38.2 probe at the probe feed, got %+v", probe)
+	if !hasM5 || !hasG49 || !hasG53 || !hasG43 {
+		t.Errorf("tool-length probe missing safety codes: M5=%v G49=%v G53=%v G43=%v", hasM5, hasG49, hasG53, hasG43)
 	}
-	// the probe descends below the setter top (25) to ensure contact.
-	if probe.Params["Z"] >= 25 {
-		t.Errorf("probe should descend below the setter top 25, got Z%g", probe.Params["Z"])
+	if probe.Name == "" || probe.Params["F"] != 40 || probe.Params["Z"] >= 25 {
+		t.Errorf("expected G38.2 below setter top 25 at F40, got %+v", probe)
 	}
-	// the offset set is G10 L1 (tool length) for tool 3 at the setter top.
-	if set.Params["L"] != 1 || set.Params["P"] != 3 || set.Params["Z"] != 25 {
-		t.Errorf("expected G10 L1 P3 Z25, got %+v", set.Params)
+	if set.Params["L"] != 10 || set.Params["P"] != 3 || set.Params["Z"] != 25 {
+		t.Errorf("expected G10 L10 P3 Z25, got %+v", set.Params)
+	}
+	// First G0 Z must clear setterTop + toolSetterGap = 30 even when ClearanceZ=10.
+	if cmds[2].Params["Z"] < 30 {
+		t.Errorf("initial clearance Z=%g is below setter top + gap (30)", cmds[2].Params["Z"])
 	}
 }
 

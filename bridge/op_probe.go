@@ -22,9 +22,10 @@ const (
 // pure given them.
 type ProbeOp struct {
 	OpBase
-	ProbeFeed  float64          // mm/min — slow feed for the probe moves
-	WorkOffset int              // work coordinate system to set (1=G54 … 6=G59); 0 disables it
-	Points     []gen.ProbePoint // resolved by the engine from the stock bounds
+	ProbeFeed   float64          // mm/min — slow feed for the probe moves
+	ProbeRadius float64          // mm — stylus ball radius for X/Y edge compensation
+	WorkOffset  int              // work coordinate system to set (1=G54 … 6=G59); negative disables
+	Points      []gen.ProbePoint // resolved by the engine from the stock bounds
 }
 
 // Features reports the property groups probing uses (heights for the clearance plane; no tool or
@@ -35,11 +36,22 @@ func (op *ProbeOp) Features() FeatureFlag {
 
 // Execute generates the probing cycle from the resolved probe points at the configured probe
 // feed, wrapped in the standard op framing.
-func (op *ProbeOp) Execute(_ *Job) (gcode.Path, error) {
+func (op *ProbeOp) Execute(job *Job) (gcode.Path, error) {
 	if len(op.Points) == 0 {
 		return gcode.Path{}, fmt.Errorf("probe operation %q has no probe points — the engine resolves them from the stock", op.OpLabel)
 	}
-	cmds, err := gen.GenerateProbe(op.Points, gen.ProbeParams{ClearanceZ: op.ClearanceHeight, ProbeFeed: op.feedRate(), WorkOffset: op.offsetNumber()})
+	radius := op.ProbeRadius
+	if radius == 0 && job != nil {
+		if tc, ok := job.toolController(op.ToolController); ok && tc.Tool.ShapeType == "probe" {
+			radius = tc.Tool.Diameter / 2
+		}
+	}
+	cmds, err := gen.GenerateProbe(op.Points, gen.ProbeParams{
+		ClearanceZ:  op.ClearanceHeight,
+		ProbeFeed:   op.feedRate(),
+		WorkOffset:  op.offsetNumber(),
+		ProbeRadius: radius,
+	})
 	if err != nil {
 		return gcode.Path{}, fmt.Errorf("probe operation %q: %w", op.OpLabel, err)
 	}

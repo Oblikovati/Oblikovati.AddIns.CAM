@@ -4,6 +4,7 @@ package gen
 
 import (
 	"fmt"
+	"math"
 
 	"oblikovati.org/cam/bridge/gcode"
 )
@@ -13,13 +14,13 @@ import (
 const (
 	toolSetterGap   = 5.0
 	toolProbeReach  = 20.0
-	toolLengthLcode = 1 // G10 L1 sets a tool-length offset (L20 sets a work offset)
+	toolLengthLcode = 10 // G10 L10 computes tool-length offset from current probed position (#144)
 )
 
 // GenerateToolLengthProbe measures a tool against a fixed tool-setter and sets its length offset:
-// rapid over the setter, probe down (G38.2 Z) to touch its top at setterTop, then G10 L1 to set
-// the tool's length offset there, and retract. The setter XY and its top height are machine
-// constants the operator supplies; toolNumber is the offset register (P).
+// stop spindle (M5), cancel active TLO (G49), lift above the setter top, rapid in machine
+// coordinates (G53 G0) over the setter, probe down (G38.2 Z), record TLO relative to the probed
+// position (G10 L10), retract, and activate G43 H<toolNumber> (#144).
 func GenerateToolLengthProbe(setterX, setterY, setterTop float64, toolNumber int, p ProbeParams) ([]gcode.Command, error) {
 	if p.ProbeFeed <= 0 {
 		return nil, fmt.Errorf("tool-length probing needs a positive probe feed, got %g", p.ProbeFeed)
@@ -27,12 +28,16 @@ func GenerateToolLengthProbe(setterX, setterY, setterTop float64, toolNumber int
 	if toolNumber <= 0 {
 		return nil, fmt.Errorf("tool-length probing needs a positive tool number, got %d", toolNumber)
 	}
+	safeClearZ := math.Max(p.ClearanceZ, setterTop+toolSetterGap)
 	return []gcode.Command{
-		gcode.NewCommand("G0", map[string]float64{"Z": p.ClearanceZ}),
-		gcode.NewCommand("G0", map[string]float64{"X": setterX, "Y": setterY}),
+		gcode.NewCommand("M5", nil),
+		gcode.NewCommand("G49", nil),
+		gcode.NewCommand("G0", map[string]float64{"Z": safeClearZ}),
+		gcode.NewCommand("G53 G0", map[string]float64{"X": setterX, "Y": setterY}),
 		gcode.NewCommand("G0", map[string]float64{"Z": setterTop + toolSetterGap}),
 		gcode.NewCommand("G38.2", map[string]float64{"Z": setterTop - toolProbeReach, "F": p.ProbeFeed}),
 		gcode.NewCommand("G10", map[string]float64{"L": toolLengthLcode, "P": float64(toolNumber), "Z": setterTop}),
-		gcode.NewCommand("G0", map[string]float64{"Z": p.ClearanceZ}),
+		gcode.NewCommand("G0", map[string]float64{"Z": safeClearZ}),
+		gcode.NewCommand("G43", map[string]float64{"H": float64(toolNumber)}),
 	}, nil
 }

@@ -16,6 +16,16 @@ const (
 	drillRetractAbove   = 2.0
 )
 
+// stockForBody reads a body's bounding box over the API and returns its configured Stock,
+// without requiring cylindrical holes (#144).
+func (e *Engine) stockForBody(bodyIndex int) (Stock, error) {
+	rbox, err := e.api.Body().RangeBox(wire.BodyRangeBoxArgs{BodyIndex: bodyIndex, Precise: true})
+	if err != nil {
+		return Stock{}, fmt.Errorf("read range box of body %d: %w", bodyIndex, err)
+	}
+	return e.stockFor(rbox.Min, rbox.Max), nil
+}
+
 // detectHolesAndStock reads the body's topology + extent over the API, returning its
 // cylindrical-hole drill targets and stock. Shared by the drilling and helix jobs.
 func (e *Engine) detectHolesAndStock(bodyIndex int) ([]DrillTarget, Stock, error) {

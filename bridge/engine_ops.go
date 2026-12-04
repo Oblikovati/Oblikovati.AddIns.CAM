@@ -120,7 +120,21 @@ func (e *Engine) RunCountersinkJobOnHost(bodyIndex int) (*JobResult, error) {
 // erroring if it never reaches a wall.
 const boreProbeReach = 25.0
 
-// RunBoreProbeJobOnHost finds each detected hole's centre by probing its wall in four directions.
+// newProbeJob builds a job equipped with a non-spinning touch probe controller so probing
+// operations never emit M3/M4 spindle starts (#144).
+func (e *Engine) newProbeJob(bodyIndex int, stock Stock) *Job {
+	job := e.newMillJob(bodyIndex, stock)
+	job.Tools = []ToolController{{
+		ToolNumber: 99,
+		Tool:       ToolBit{Name: "Touch Probe", ShapeType: "probe", Diameter: 2.0},
+		SpindleDir: "None",
+		VertFeed:   defaultProbeFeed,
+		HorizFeed:  defaultProbeFeed,
+	}}
+	return job
+}
+
+// RunBoreProbeJobOnHost probes the inside walls of each cylindrical hole to find its centre.
 func (e *Engine) RunBoreProbeJobOnHost(bodyIndex int) (*JobResult, error) {
 	holes, stock, err := e.detectHolesAndStock(bodyIndex)
 	if err != nil {
@@ -129,7 +143,7 @@ func (e *Engine) RunBoreProbeJobOnHost(bodyIndex int) (*JobResult, error) {
 	if len(holes) == 0 {
 		return nil, fmt.Errorf("bore probing found no holes to centre on body %d", bodyIndex)
 	}
-	job := e.newMillJob(bodyIndex, stock)
+	job := e.newProbeJob(bodyIndex, stock)
 	job.Operations = []Operation{&ProbeOp{
 		OpBase: e.millEnvelope("Bore Probe", stock),
 		Points: boreProbePoints(holes),
@@ -164,13 +178,17 @@ const (
 )
 
 // RunToolLengthProbeJobOnHost measures the active tool against the tool-setter and sets its
-// length offset.
+// length offset with the spindle stopped (#144).
 func (e *Engine) RunToolLengthProbeJobOnHost(bodyIndex int) (*JobResult, error) {
-	_, stock, err := e.detectHolesAndStock(bodyIndex)
+	stock, err := e.stockForBody(bodyIndex)
 	if err != nil {
 		return nil, err
 	}
 	job := e.newMillJob(bodyIndex, stock)
+	if len(job.Tools) > 0 {
+		job.Tools[0].SpindleDir = "None"
+		job.Tools[0].SpindleSpeed = 0
+	}
 	job.Operations = []Operation{&ToolLengthProbeOp{
 		OpBase:  e.millEnvelope("Tool Probe", stock),
 		SetterX: toolSetterX, SetterY: toolSetterY, SetterTop: toolSetterTop, ToolNumber: 1,
@@ -185,7 +203,7 @@ func (e *Engine) RunBossProbeJobOnHost(bodyIndex int) (*JobResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	job := e.newMillJob(bodyIndex, stock)
+	job := e.newProbeJob(bodyIndex, stock)
 	job.Operations = []Operation{&ProbeOp{
 		OpBase: e.millEnvelope("Boss Probe", stock),
 		Points: bossProbePoints(boundary, stock),
@@ -235,13 +253,14 @@ func maxF(a, b float64) float64 {
 	return b
 }
 
-// RunProbeJobOnHost probes the stock's top and two edges to find the work origin.
+// RunProbeJobOnHost probes the stock's top and two edges to find the work origin with a
+// non-spinning touch probe (#144).
 func (e *Engine) RunProbeJobOnHost(bodyIndex int) (*JobResult, error) {
-	_, stock, err := e.detectHolesAndStock(bodyIndex)
+	stock, err := e.stockForBody(bodyIndex)
 	if err != nil {
 		return nil, err
 	}
-	job := e.newMillJob(bodyIndex, stock)
+	job := e.newProbeJob(bodyIndex, stock)
 	job.Operations = []Operation{&ProbeOp{
 		OpBase: e.millEnvelope("Probe", stock),
 		Points: cornerProbePoints(stock),
@@ -250,24 +269,28 @@ func (e *Engine) RunProbeJobOnHost(bodyIndex int) (*JobResult, error) {
 }
 
 // cornerProbePoints builds a three-touch corner cycle on the stock's minimum corner: a Z
-// touch-off on the top, then an edge probe toward the −X and −Y faces at mid height.
+// touch-off on the top (which zeroes WCS Z to stock top), followed by -X and -Y edge probes
+// using post-zero coordinates so subsequent touches never crash or probe air (#144).
 func cornerProbePoints(stock Stock) []gen.ProbePoint {
-	midZ := (stock.Min.Z + stock.Max.Z) / 2
-	inX, inY := stock.Min.X+probeApproachGap*2, stock.Min.Y+probeApproachGap*2
+	insetX := minF(probeApproachGap*2, (stock.Max.X-stock.Min.X)/2)
+	insetY := minF(probeApproachGap*2, (stock.Max.Y-stock.Min.Y)/2)
+	inX, inY := stock.Min.X+insetX, stock.Min.Y+insetY
+	// After Touch 1 zeroes Z at stock.Max.Z, mid-height in the updated WCS is -(height / 2).
+	postZeroMidZ := -(stock.Max.Z - stock.Min.Z) / 2
 	return []gen.ProbePoint{
 		{ // top surface: drop onto it, zero Z there
 			Approach: gcode.Vector3{X: inX, Y: inY, Z: stock.Max.Z + probeApproachGap},
 			Target:   gcode.Vector3{X: inX, Y: inY, Z: stock.Min.Z},
 			SetAxis:  "Z",
 		},
-		{ // −X face: probe toward +X, zero X there
-			Approach: gcode.Vector3{X: stock.Min.X - probeApproachGap, Y: inY, Z: midZ},
-			Target:   gcode.Vector3{X: stock.Min.X + probeOvertravel, Y: inY, Z: midZ},
+		{ // −X face: probe toward +X at post-zero midZ, zero X there
+			Approach: gcode.Vector3{X: stock.Min.X - probeApproachGap, Y: inY, Z: postZeroMidZ},
+			Target:   gcode.Vector3{X: stock.Min.X + probeOvertravel, Y: inY, Z: postZeroMidZ},
 			SetAxis:  "X",
 		},
-		{ // −Y face: probe toward +Y, zero Y there
-			Approach: gcode.Vector3{X: inX, Y: stock.Min.Y - probeApproachGap, Z: midZ},
-			Target:   gcode.Vector3{X: inX, Y: stock.Min.Y + probeOvertravel, Z: midZ},
+		{ // −Y face: probe toward +Y using post-zero X = insetX and post-zero midZ
+			Approach: gcode.Vector3{X: insetX, Y: stock.Min.Y - probeApproachGap, Z: postZeroMidZ},
+			Target:   gcode.Vector3{X: insetX, Y: stock.Min.Y + probeOvertravel, Z: postZeroMidZ},
 			SetAxis:  "Y",
 		},
 	}
