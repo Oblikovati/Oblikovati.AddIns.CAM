@@ -59,8 +59,8 @@ func TestEngineHaasPost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunProfileJobOnHost: %v", err)
 	}
-	if !strings.HasPrefix(res.GCode, "%\n") || !strings.Contains(res.GCode, "O00001") || !strings.Contains(res.GCode, "G40 G49 G80") || !strings.Contains(res.GCode, "G28 G91 Z0.") {
-		t.Errorf("expected Haas-dialect output (O00001 / safe-start / G28 home):\n%s", res.GCode)
+	if !strings.HasPrefix(res.GCode, "%\n") || !strings.Contains(res.GCode, "O00001") || !strings.Contains(res.GCode, "G40 G49 G80") || !strings.Contains(res.GCode, "G53 G0 Z0.") {
+		t.Errorf("expected Haas-dialect output (O00001 / safe-start / G53 home):\n%s", res.GCode)
 	}
 }
 

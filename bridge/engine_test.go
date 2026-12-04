@@ -253,26 +253,28 @@ func TestEngineRunCounterboreJob(t *testing.T) {
 	}
 }
 
-// TestEngineRunTappingJobISO runs the tapping flow on an ISO controller and checks G84/G80/G95/G94.
+// TestEngineRunTappingJobISO runs the tapping flow on Fanuc (ISO rigid tapping: M29 + G84/G80/G95/G94)
+// and LinuxCNC (G33.1 K<pitch> rigid tapping) (#141).
 func TestEngineRunTappingJobISO(t *testing.T) {
-	res, err := NewEngine(&recordingHost{}).SetPost("linuxcnc").RunTappingJobOnHost(0)
+	res, err := NewEngine(&recordingHost{}).SetPost("fanuc").RunTappingJobOnHost(0)
 	if err != nil {
-		t.Fatalf("RunTappingJobOnHost: %v", err)
+		t.Fatalf("RunTappingJobOnHost(fanuc): %v", err)
 	}
 	if !strings.Contains(res.Summary, "tapped") {
 		t.Errorf("summary = %q, want it to mention tapped", res.Summary)
 	}
-	if !strings.Contains(res.GCode, "G84") {
-		t.Error("an ISO post should emit a native G84 tap cycle")
+	for _, want := range []string{"M29 S", "G84", "G80", "G95", "G94"} {
+		if !strings.Contains(res.GCode, want) {
+			t.Errorf("Fanuc rigid tapping should contain %q:\n%s", want, res.GCode)
+		}
 	}
-	if !strings.Contains(res.GCode, "G80") {
-		t.Error("the tap cycle should be cancelled with G80")
+
+	lnc, err := NewEngine(&recordingHost{}).SetPost("linuxcnc").RunTappingJobOnHost(0)
+	if err != nil {
+		t.Fatalf("RunTappingJobOnHost(linuxcnc): %v", err)
 	}
-	if !strings.Contains(res.GCode, "G95") {
-		t.Error("tapping should switch to feed-per-revolution (G95)")
-	}
-	if !strings.Contains(res.GCode, "G94") {
-		t.Error("tapping should restore feed-per-minute (G94) after the cycle")
+	if !strings.Contains(lnc.GCode, "G33.1") || strings.Contains(lnc.GCode, "G84") {
+		t.Errorf("LinuxCNC rigid tapping should emit G33.1 (not G84):\n%s", lnc.GCode)
 	}
 }
 
