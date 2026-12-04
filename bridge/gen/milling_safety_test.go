@@ -11,7 +11,7 @@ import (
 // TestProfileClimbWindingOutsideCWInsideCCW verifies climb milling winds outside contours CW and
 // inside contours CCW under a standard CW spindle (#146).
 func TestProfileClimbWindingOutsideCWInsideCCW(t *testing.T) {
-	sq := geom2d.Polygon{{0, 0}, {20, 0}, {20, 20}, {0, 20}}
+	sq := geom2d.Polygon{{X: 0, Y: 0}, {X: 20, Y: 0}, {X: 20, Y: 20}, {X: 0, Y: 20}}
 	outClimb := orientForSide(sq, true, SideOutside)
 	if outClimb.SignedArea() >= 0 {
 		t.Errorf("outside climb must be CW (negative signed area), got %g", outClimb.SignedArea())
@@ -29,8 +29,8 @@ func TestProfileClimbWindingOutsideCWInsideCCW(t *testing.T) {
 // TestPocketFinishPassPreservesAllFourIslandWalls verifies island finish rings are not
 // self-clipped against themselves (#146).
 func TestPocketFinishPassPreservesAllFourIslandWalls(t *testing.T) {
-	boundary := geom2d.Polygon{{0, 0}, {40, 0}, {40, 40}, {0, 40}}
-	island := geom2d.Polygon{{15, 15}, {25, 15}, {25, 25}, {15, 25}}
+	boundary := geom2d.Polygon{{X: 0, Y: 0}, {X: 40, Y: 0}, {X: 40, Y: 40}, {X: 0, Y: 40}}
+	island := geom2d.Polygon{{X: 15, Y: 15}, {X: 25, Y: 15}, {X: 25, Y: 25}, {X: 15, Y: 25}}
 	f := buildPocketFinish(boundary, PocketParams{ToolRadius: 2, Islands: []geom2d.Polygon{island}, FinishAllowance: 1})
 	cmds := walkPocketFinish(f, -2, testFeeds, true)
 	// Island finish ring is [13,27]x[13,27]; verify all 4 corners (13,13), (27,13), (27,27), (13,27) are visited.
@@ -59,7 +59,8 @@ func TestPocketFinishPassPreservesAllFourIslandWalls(t *testing.T) {
 func TestZigzagConnectorClearRejectsConcavePeninsula(t *testing.T) {
 	// U-shaped inset pocket: left arm x=[0,10], right arm x=[20,30], bottom bar y=[0,10].
 	uShape := geom2d.Polygon{
-		{0, 0}, {30, 0}, {30, 30}, {20, 30}, {20, 10}, {10, 10}, {10, 30}, {0, 30},
+		{X: 0, Y: 0}, {X: 30, Y: 0}, {X: 30, Y: 30}, {X: 20, Y: 30},
+		{X: 20, Y: 10}, {X: 10, Y: 10}, {X: 10, Y: 30}, {X: 0, Y: 30},
 	}
 	// Link across the solid peninsula between (10,25) and (20,25) lies completely outside uShape.
 	if connectorClear(geom2d.Point2{X: 10, Y: 25}, geom2d.Point2{X: 20, Y: 25}, uShape, nil) {
@@ -73,7 +74,7 @@ func TestZigzagConnectorClearRejectsConcavePeninsula(t *testing.T) {
 
 // TestPocketValidationRejectsInvalidParams verifies StepOver > 1 and FinishAllowance < 0 error (#146).
 func TestPocketValidationRejectsInvalidParams(t *testing.T) {
-	sq := geom2d.Polygon{{0, 0}, {20, 0}, {20, 20}, {0, 20}}
+	sq := geom2d.Polygon{{X: 0, Y: 0}, {X: 20, Y: 0}, {X: 20, Y: 20}, {X: 0, Y: 20}}
 	if _, err := GeneratePocket(sq, []float64{-2}, testFeeds, PocketParams{ToolRadius: 2, StepOver: 1.5}); err == nil {
 		t.Error("StepOver > 1.0 must error")
 	}
