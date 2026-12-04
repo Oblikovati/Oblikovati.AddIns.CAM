@@ -180,7 +180,7 @@ func adaptiveMotionCommands(tp adaptive.TPath, z float64, feeds gen.Feeds) []gco
 		for _, p := range tp.Pts {
 			cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"X": p.X, "Y": p.Y}))
 		}
-		cmds = append(cmds, gcode.NewCommand("G1", map[string]float64{"Z": z, "F": feeds.Vert}))
+		cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": z}))
 		return cmds
 	default: // MotionCutting
 		cmds := make([]gcode.Command, 0, len(tp.Pts))
