@@ -51,7 +51,8 @@ func TestHaasProgramNumberAndInches(t *testing.T) {
 	if !strings.HasPrefix(out, "%\nO00042\nG00 G17 G20 G40 G49 G80 G90 G54\n") {
 		t.Errorf("O-number / inch safe-start wrong:\n%s", out)
 	}
-	if !strings.Contains(out, "G1 X1.0000 F100.0000\n") {
+	// 25.4 mm = 1.0000 in; 100 mm/min = 3.9370 in/min (#138).
+	if !strings.Contains(out, "G1 X1.0000 F3.9370\n") {
 		t.Errorf("inch scaling wrong:\n%s", out)
 	}
 }

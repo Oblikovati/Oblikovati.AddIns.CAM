@@ -56,8 +56,8 @@ func TestFanucProgramNumberAndInches(t *testing.T) {
 	if !strings.HasPrefix(out, "%\nO0042\nG17 G20 G90 G94 G54\n") {
 		t.Errorf("O-number / inch unit header wrong:\n%s", out)
 	}
-	// 25.4 mm = 1.0000 in at precision 4.
-	if !strings.Contains(out, "G1 X1.0000 Y2.0000 F100.0000\n") {
+	// 25.4 mm = 1.0000 in; 100 mm/min = 3.9370 in/min at precision 4 (#138).
+	if !strings.Contains(out, "G1 X1.0000 Y2.0000 F3.9370\n") {
 		t.Errorf("inch scaling wrong:\n%s", out)
 	}
 }

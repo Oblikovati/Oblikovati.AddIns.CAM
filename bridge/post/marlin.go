@@ -113,7 +113,7 @@ func (r *marlinRenderer) formatParam(name, p string, v float64) (string, bool) {
 		if name == "G0" || name == "G00" || v <= 0 {
 			return "", false
 		}
-		return "F" + r.fixed(v), true
+		return "F" + r.fixed(r.toUnit(v)), true
 	case "S", "T":
 		return p + strconv.Itoa(int(v)), true
 	default: // X Y Z I J K (lengths)

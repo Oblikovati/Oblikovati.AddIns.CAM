@@ -35,6 +35,7 @@ func workOffsetOr(s string) string {
 
 // parseISOArgs applies the common ISO flags onto the given defaults.
 func parseISOArgs(argstring string, o isoOptions) isoOptions {
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case tok == "--no-comments":
@@ -46,6 +47,7 @@ func parseISOArgs(argstring string, o isoOptions) isoOptions {
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				o.Precision = p
+				precisionSet = true
 			}
 		case strings.HasPrefix(tok, "--program-number="):
 			if n, err := strconv.Atoi(strings.TrimPrefix(tok, "--program-number=")); err == nil {
@@ -56,6 +58,9 @@ func parseISOArgs(argstring string, o isoOptions) isoOptions {
 		case tok == "--no-tlo":
 			o.UseTLO = false
 		}
+	}
+	if o.Inches && !precisionSet {
+		o.Precision = 4
 	}
 	return o
 }
@@ -152,7 +157,7 @@ func (r *isoRenderer) formatParam(name, p string, v float64) (string, bool) {
 		if name == "G0" || name == "G00" || v <= 0 {
 			return "", false
 		}
-		return "F" + r.fixed(v), true
+		return "F" + r.fixed(r.toUnit(v)), true
 	case "S", "T", "P", "L":
 		return p + strconv.Itoa(int(v)), true
 	case "A", "B", "C":

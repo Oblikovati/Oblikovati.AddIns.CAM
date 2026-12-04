@@ -4,6 +4,7 @@ package post
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -126,7 +127,7 @@ func (r *heidenhainRenderer) move(b *strings.Builder, c gcode.Command, rapid boo
 	if rapid {
 		parts = append(parts, "FMAX")
 	} else if f, ok := c.Params["F"]; ok && f > 0 {
-		parts = append(parts, "F"+strconv.Itoa(int(f)))
+		parts = append(parts, "F"+r.feedValue(f))
 	}
 	r.line(b, strings.Join(parts, " "))
 }
@@ -143,7 +144,7 @@ func (r *heidenhainRenderer) arc(b *strings.Builder, c gcode.Command, clockwise 
 		parts = append(parts, "DR+")
 	}
 	if f, ok := c.Params["F"]; ok && f > 0 {
-		parts = append(parts, "F"+strconv.Itoa(int(f)))
+		parts = append(parts, "F"+r.feedValue(f))
 	}
 	r.line(b, strings.Join(parts, " "))
 }
@@ -184,7 +185,7 @@ func (r *heidenhainRenderer) drill(b *strings.Builder, c gcode.Command) {
 		return
 	}
 	r.comment(b, c.Name+" cycle expanded to moves")
-	feed := strconv.Itoa(int(c.Params["F"]))
+	feed := r.feedValue(c.Params["F"])
 	r.line(b, "L X"+r.coord(x)+" Y"+r.coord(y)+" R0 FMAX")
 	r.line(b, "L Z"+r.coord(rp)+" R0 FMAX")
 	if c.Name == "G83" && c.Params["Q"] > 0 {
@@ -228,6 +229,15 @@ func (r *heidenhainRenderer) coord(v float64) string {
 		v /= 25.4
 	}
 	return fmt.Sprintf("%+.*f", r.opts.Precision, v)
+}
+
+// feedValue formats a feed rate in the active unit: integer mm/min in metric, fixed-precision
+// in/min under --inches (#138).
+func (r *heidenhainRenderer) feedValue(f float64) string {
+	if r.opts.Inches {
+		return fmt.Sprintf("%.*f", r.opts.Precision, f/25.4)
+	}
+	return strconv.Itoa(int(math.Round(f)))
 }
 
 // track updates the current tool position from a command's X/Y/Z so the next arc's centre is

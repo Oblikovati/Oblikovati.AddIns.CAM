@@ -45,6 +45,7 @@ func defaultLinuxCNCOptions() LinuxCNCOptions {
 func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 	o := defaultLinuxCNCOptions()
 	workOffset := "G54"
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case strings.HasPrefix(tok, "--work-offset="):
@@ -66,6 +67,7 @@ func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				o.Precision = p
+				precisionSet = true
 			}
 		case strings.HasPrefix(tok, "--preamble="):
 			o.Preamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--preamble="), `\n`, "\n")
@@ -73,7 +75,7 @@ func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 			o.Postamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--postamble="), `\n`, "\n")
 		}
 	}
-	if o.Inches {
+	if o.Inches && !precisionSet {
 		o.Precision = 4
 	}
 	if workOffset != "G54" { // swap the WCS into the preamble/postamble; default G54 is left as-is
@@ -229,7 +231,7 @@ func (r *lncRenderer) formatParam(name, p string, v float64, currLocation map[st
 		if v <= 0 {
 			return "", false
 		}
-		return "F" + r.fixed(v), true
+		return "F" + r.fixed(r.toUnit(v)), true
 	case "T", "H", "D", "S":
 		return p + strconv.Itoa(int(v)), true
 	case "A", "B", "C":

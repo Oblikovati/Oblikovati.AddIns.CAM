@@ -18,6 +18,7 @@ import (
 // precision, matching the legacy posts. Posts with extra flags parse those on top of this.
 func parseScalarPostArgs(argstring string, defaultPrecision int) (comments, inches bool, precision int) {
 	comments, precision = true, defaultPrecision
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case tok == "--no-comments":
@@ -27,10 +28,11 @@ func parseScalarPostArgs(argstring string, defaultPrecision int) (comments, inch
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				precision = p
+				precisionSet = true
 			}
 		}
 	}
-	if inches {
+	if inches && !precisionSet {
 		precision = 4
 	}
 	return comments, inches, precision

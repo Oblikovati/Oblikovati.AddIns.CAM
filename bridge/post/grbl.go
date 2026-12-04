@@ -42,6 +42,7 @@ func defaultGRBLOptions() GRBLOptions {
 // its oracle exercise). Inches forces precision 4.
 func parseGRBLArgs(argstring string) GRBLOptions {
 	o := defaultGRBLOptions()
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case tok == "--no-header":
@@ -61,6 +62,7 @@ func parseGRBLArgs(argstring string) GRBLOptions {
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				o.Precision = p
+				precisionSet = true
 			}
 		case strings.HasPrefix(tok, "--preamble="):
 			o.Preamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--preamble="), `\n`, "\n")
@@ -68,7 +70,7 @@ func parseGRBLArgs(argstring string) GRBLOptions {
 			o.Postamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--postamble="), `\n`, "\n")
 		}
 	}
-	if o.Inches {
+	if o.Inches && !precisionSet {
 		o.Precision = 4
 	}
 	return o
@@ -228,7 +230,7 @@ func (r *grblRenderer) formatParam(name, p string, v float64) (string, bool) {
 		if rapidMoves[name] || v <= 0 {
 			return "", false
 		}
-		return "F" + r.fixed(v), true
+		return "F" + r.fixed(r.toUnit(v)), true
 	case "S", "T":
 		return p + strconv.Itoa(int(v)), true
 	case "L", "P":

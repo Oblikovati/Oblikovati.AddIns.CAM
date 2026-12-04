@@ -9,9 +9,6 @@ import "strings"
 // preserved), and M30. Built on the shared isoRenderer (see iso.go).
 func ExportFanuc(objects []Object, argstring string) string {
 	o := parseISOArgs(argstring, isoOptions{OutputComments: true, SequenceNumbers: true, Precision: 3, ProgramNumber: 1, WorkOffset: "G54", UseTLO: true})
-	if o.Inches {
-		o.Precision = 4
-	}
 	r := &isoRenderer{opts: o, seq: 10}
 
 	var b strings.Builder
