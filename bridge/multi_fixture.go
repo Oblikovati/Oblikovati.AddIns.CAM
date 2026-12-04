@@ -7,14 +7,14 @@ import (
 	"strconv"
 	"strings"
 
+	"oblikovati.org/cam/bridge/gcode"
 	"oblikovati.org/cam/bridge/post"
 )
 
-// Multi-fixture program generation (FreeCAD's Work Coordinate Systems): when the Output tab
-// checks several fixtures (G54–G59), the program is built as one unit per the order-by setting —
-// Fixture (a unit per fixture, the whole program), Tool (a unit per tool group), or Operation (a
-// unit per operation). The units are concatenated into one program, or, with split output on,
-// written to a separate .nc file each.
+// Multi-fixture program generation: when the Output tab checks several work coordinate systems
+// (G54–G59), the program is ordered by Fixture, Tool, or Operation. When split output is off,
+// all units are assembled into a single post.Export call with inline G54–G59 fixture switches
+// so controllers never hit a mid-file M2/M30/%/END PGM (#140).
 
 // namedProgram is one posted output unit: its file-name suffix and its G-code.
 type namedProgram struct {
@@ -22,9 +22,8 @@ type namedProgram struct {
 	GCode  string
 }
 
-// postProgram posts the operation results, honouring the selected fixtures and order-by. It
-// returns the concatenated program (for display/save) and, when split output is on and there is
-// more than one unit, stores the units for a per-file save.
+// postProgram posts the operation results, honouring the selected fixtures, order-by, and split
+// output setting (#140).
 func (e *Engine) postProgram(name string, results []OperationResult) (string, error) {
 	e.mu.Lock()
 	fixtures := checkedFixtures(e.wcs)
@@ -36,19 +35,105 @@ func (e *Engine) postProgram(name string, results []OperationResult) (string, er
 	split := e.splitOutput
 	e.mu.Unlock()
 
-	programs, err := buildPrograms(name, results, fixtures, order, extra)
+	if !split {
+		e.setLastPrograms(nil)
+		objs := combinedObjects(results, fixtures, order)
+		return post.Export(name, objs, postArgsFor(fixtures[0], extra))
+	}
+	programs, err := buildSplitPrograms(name, results, fixtures, order, extra)
 	if err != nil {
 		return "", err
 	}
 	e.setLastPrograms(splitUnits(split, programs))
-	return concatPrograms(programs), nil
+	return programs[0].GCode, nil
 }
 
-// buildPrograms produces the output units for the order-by mode: a unit per fixture (Fixture), a
-// unit per tool group across all fixtures (Tool), or a unit per operation across all fixtures
-// (Operation). The Fixture mode posts each fixture's whole program in one pass, so the default
-// single-fixture output is unchanged.
-func buildPrograms(name string, results []OperationResult, fixtures []int, order, extra string) ([]namedProgram, error) {
+// combinedObjects builds one flat post.Object sequence across all fixtures and groups so a
+// non-split job calls post.Export exactly once with inline G54..G59 switches (#140).
+func combinedObjects(results []OperationResult, fixtures []int, order string) []post.Object {
+	if len(fixtures) <= 1 && order == "Fixture" {
+		return PostObjects(results)
+	}
+	switch order {
+	case "Operation":
+		return groupsAcrossFixtures(perOperation(results), fixtures)
+	case "Tool":
+		return groupsAcrossFixtures(groupResultsByTool(results), fixtures)
+	default: // Fixture
+		return fixturesWithResults(results, fixtures)
+	}
+}
+
+// fixturesWithResults repeats the full operation list across each fixture with inline WCS switches.
+func fixturesWithResults(results []OperationResult, fixtures []int) []post.Object {
+	if len(fixtures) <= 1 {
+		return PostObjects(results)
+	}
+	var out []post.Object
+	clearZ := maxClearanceZ(results)
+	for i, fixture := range fixtures {
+		if i > 0 {
+			out = append(out, fixtureSwitchObject(fixture, clearZ))
+		}
+		out = append(out, PostObjects(results)...)
+	}
+	return out
+}
+
+// groupsAcrossFixtures runs each contiguous group across every selected fixture, keeping the
+// active tool loaded across fixtures without redundant tool changes (#140).
+func groupsAcrossFixtures(groups []resultGroup, fixtures []int) []post.Object {
+	var out []post.Object
+	for _, group := range groups {
+		clearZ := maxClearanceZ(group.results)
+		for fi, fixture := range fixtures {
+			if fi > 0 || len(out) > 0 {
+				out = append(out, fixtureSwitchObject(fixture, clearZ))
+			}
+			if fi == 0 {
+				out = append(out, PostObjects(group.results)...)
+			} else {
+				out = append(out, operationBodiesOnly(group.results)...)
+			}
+		}
+	}
+	return out
+}
+
+// operationBodiesOnly emits operation paths without repeating tool-change headers when the same
+// tool group moves to the next fixture.
+func operationBodiesOnly(results []OperationResult) []post.Object {
+	out := make([]post.Object, 0, len(results))
+	for _, r := range results {
+		out = append(out, post.Object{Label: r.Label, Path: r.Path})
+	}
+	return out
+}
+
+// fixtureSwitchObject emits a safe Z retract (when known) and the fixture's G54..G59 code.
+func fixtureSwitchObject(fixture int, clearanceZ float64) post.Object {
+	wcs := fixtureSuffix(fixture)
+	var cmds []gcode.Command
+	if clearanceZ != 0 {
+		cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": clearanceZ}))
+	}
+	cmds = append(cmds, gcode.NewCommand(wcs, nil))
+	return post.Object{Label: "Fixture " + wcs, Path: gcode.NewPath(cmds)}
+}
+
+// maxClearanceZ returns the highest positive clearance height among results.
+func maxClearanceZ(results []OperationResult) float64 {
+	var z float64
+	for _, r := range results {
+		if r.ClearanceZ > z {
+			z = r.ClearanceZ
+		}
+	}
+	return z
+}
+
+// buildSplitPrograms produces one posted namedProgram per split output unit.
+func buildSplitPrograms(name string, results []OperationResult, fixtures []int, order, extra string) ([]namedProgram, error) {
 	switch order {
 	case "Operation":
 		return unitsAcrossFixtures(name, perOperation(results), fixtures, extra)
@@ -72,65 +157,72 @@ func fixtureUnits(name string, results []OperationResult, fixtures []int, extra 
 	return programs, nil
 }
 
-// unitsAcrossFixtures posts one unit per group, each spanning every fixture (so a tool/operation
-// unit gathers its work across all fixtures into one program).
+// unitsAcrossFixtures posts one single-program unit per group spanning all selected fixtures (#140).
 func unitsAcrossFixtures(name string, groups []resultGroup, fixtures []int, extra string) ([]namedProgram, error) {
 	programs := make([]namedProgram, 0, len(groups))
 	for _, group := range groups {
-		var blocks []string
-		for _, fixture := range fixtures {
-			g, err := post.Export(name, PostObjects(group.results), postArgsFor(fixture, extra))
-			if err != nil {
-				return nil, err
-			}
-			blocks = append(blocks, g)
+		objs := groupsAcrossFixtures([]resultGroup{group}, fixtures)
+		g, err := post.Export(name, objs, postArgsFor(fixtures[0], extra))
+		if err != nil {
+			return nil, err
 		}
-		programs = append(programs, namedProgram{Suffix: group.suffix, GCode: strings.Join(blocks, "\n")})
+		programs = append(programs, namedProgram{Suffix: group.suffix, GCode: g})
 	}
 	return programs, nil
 }
 
-// resultGroup is a named subset of operation results (a tool group or a single operation).
+// resultGroup is a named subset of operation results (a contiguous tool run or a single operation).
 type resultGroup struct {
 	suffix  string
 	results []OperationResult
 }
 
-// perOperation makes one group per operation.
+// perOperation makes one group per operation with unique file-name suffixes (#140).
 func perOperation(results []OperationResult) []resultGroup {
 	groups := make([]resultGroup, len(results))
+	seen := map[string]int{}
 	for i, r := range results {
-		groups[i] = resultGroup{suffix: operationSuffix(i, r), results: []OperationResult{r}}
+		suffix := uniqueSuffix(operationSuffix(i, r), seen)
+		groups[i] = resultGroup{suffix: suffix, results: []OperationResult{r}}
 	}
 	return groups
 }
 
-// groupResultsByTool groups results by tool number, preserving first-seen tool order.
+// groupResultsByTool batches only CONTIGUOUS operations sharing the same tool number so machining
+// dependency order is never violated (#140).
 func groupResultsByTool(results []OperationResult) []resultGroup {
 	var groups []resultGroup
-	index := map[int]int{}
+	seen := map[string]int{}
 	for _, r := range results {
 		tn := r.Controller.ToolNumber
-		gi, ok := index[tn]
-		if !ok {
-			gi = len(groups)
-			index[tn] = gi
-			groups = append(groups, resultGroup{suffix: fmt.Sprintf("T%d", tn)})
+		if len(groups) > 0 && groups[len(groups)-1].results[0].Controller.ToolNumber == tn {
+			groups[len(groups)-1].results = append(groups[len(groups)-1].results, r)
+			continue
 		}
-		groups[gi].results = append(groups[gi].results, r)
+		suffix := uniqueSuffix(fmt.Sprintf("T%d", tn), seen)
+		groups = append(groups, resultGroup{suffix: suffix, results: []OperationResult{r}})
 	}
 	return groups
 }
 
-// postArgsFor builds the post argument string for one fixture: the GUI no-op, the fixture's
-// --work-offset (G54 is implicit, so left off), and any extra user arguments.
+// uniqueSuffix appends _2, _3, ... when base has already been used.
+func uniqueSuffix(base string, seen map[string]int) string {
+	seen[base]++
+	if seen[base] == 1 {
+		return base
+	}
+	return fmt.Sprintf("%s_%d", base, seen[base])
+}
+
+// postArgsFor builds the post argument string for one fixture: user extra args come BEFORE the
+// fixture's --work-offset so a stale user flag never overrides per-fixture WCS (#140).
 func postArgsFor(fixture int, extra string) string {
 	args := "--no-show-editor"
-	if fixture >= 2 && fixture <= 6 {
-		args += " --work-offset=G5" + strconv.Itoa(3+fixture) // 2→G55 … 6→G59
-	}
 	if extra = strings.TrimSpace(extra); extra != "" {
 		args += " " + extra
+	}
+	if fixture >= 2 && fixture <= 6 {
+		args += " --work-offset=G5" + strconv.Itoa(3+fixture) // 2→G55 … 6→G59
 	}
 	return args
 }
@@ -169,15 +261,6 @@ func sanitizeSuffix(label string) string {
 		}
 	}
 	return b.String()
-}
-
-// concatPrograms joins the units into one program (the non-split output).
-func concatPrograms(programs []namedProgram) string {
-	parts := make([]string, len(programs))
-	for i, p := range programs {
-		parts[i] = p.GCode
-	}
-	return strings.Join(parts, "\n")
 }
 
 // splitUnits returns the units to save separately — only when split output is on and there is more
