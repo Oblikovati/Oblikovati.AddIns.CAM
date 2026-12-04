@@ -2,23 +2,64 @@
 
 package geom2d
 
-import "math"
+import (
+	"math"
 
-// Offset returns the polygon offset by dist with a miter (sharp-corner) join: positive dist
-// grows the loop outward, negative shrinks it inward. The input is first normalised to CCW
-// so the sign is well defined. ok is false when an inward offset has collapsed the loop
-// (area driven to ~zero or the winding inverted) — the caller uses that to stop generating
-// inner pocket rings.
-//
-// This is a miter offset (the miter join type). It is exact for
-// convex polygons and correct for mildly concave ones; deeply concave shapes whose inward
-// offset self-intersects are a known limitation (M2 documents it — robust arbitrary-polygon
-// offsetting is the host's OffsetPlanarWire / a future Clipper-grade port).
+	"oblikovati.org/cam/bridge/clipper"
+)
+
+// Offset returns the primary polygon offset by dist (mm): positive dist grows outward, negative
+// shrinks inward. Uses Clipper2 (self-intersection cleanup, chamfer/fillet tolerance) when cgo is
+// enabled, falling back to miterOffset in non-cgo builds (#145).
 func Offset(p Polygon, dist float64) (Polygon, bool) {
 	if len(p) < 3 {
 		return nil, false
 	}
 	ccw := p.EnsureCCW()
+	if res, err := clipper.Offset(polygonsToPaths([]Polygon{ccw}), clipper.Miter, clipper.ClosedPolygon, dist*clipperScale, 4.0, 0); err == nil {
+		polys := pathsToPolygons(res)
+		if len(polys) == 0 {
+			return nil, false
+		}
+		return rotateNearest(largestPolygon(polys).EnsureCCW(), ccw[0]), true
+	}
+	return miterOffset(ccw, dist)
+}
+
+// rotateNearest cyclically shifts poly so the vertex closest to ref comes first, keeping start
+// points deterministic across polygon-offsetting engines.
+func rotateNearest(poly Polygon, ref Point2) Polygon {
+	if len(poly) <= 1 {
+		return poly
+	}
+	best, bestD := 0, math.Inf(1)
+	for i, pt := range poly {
+		if d := math.Hypot(pt.X-ref.X, pt.Y-ref.Y); d < bestD {
+			best, bestD = i, d
+		}
+	}
+	if best == 0 {
+		return poly
+	}
+	out := make(Polygon, len(poly))
+	copy(out, poly[best:])
+	copy(out[len(poly)-best:], poly[:best])
+	return out
+}
+
+// largestPolygon returns the polygon with the largest absolute area.
+func largestPolygon(polys []Polygon) Polygon {
+	best, bestArea := polys[0], polys[0].Area()
+	for _, p := range polys[1:] {
+		if a := p.Area(); a > bestArea {
+			best, bestArea = p, a
+		}
+	}
+	return best
+}
+
+// miterOffset is the pure-Go fallback offset used when cgo is disabled.
+func miterOffset(ccw Polygon, dist float64) (Polygon, bool) {
 	n := len(ccw)
 	out := make(Polygon, n)
 	for j := 0; j < n; j++ {
