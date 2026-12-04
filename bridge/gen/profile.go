@@ -62,7 +62,7 @@ func GenerateProfile(boundary geom2d.Polygon, levels []float64, feeds Feeds, p P
 			if err != nil {
 				continue // a roughing pass that collapses (inside, too small) is simply skipped
 			}
-			cmds = append(cmds, walkLoop(orient(path, p.Climb), z, feeds)...)
+			cmds = append(cmds, walkLoop(orientForSide(path, p.Climb, p.Side), z, feeds)...)
 		}
 	}
 	return cmds, nil
