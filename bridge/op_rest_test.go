@@ -22,8 +22,9 @@ func plungeCount(path gcode.Path) int {
 // TestRestOpExecute checks a rest op clears only the wall band (fewer rings than a full pocket of
 // the same tool) and reports the Rest kind.
 func TestRestOpExecute(t *testing.T) {
+	// Use a 40×40 pocket so full pocket has ~9 rings while rest cuts only the 4 corner cusps.
 	base := OpBase{OpLabel: "Rest", IsActive: true, ClearanceHeight: 15, SafeHeight: 2, StartDepth: 0, FinalDepth: -2}
-	rest := &RestOp{OpBase: base, PrevToolDiameter: 12, StepOver: 0.5, Climb: true, Boundary: squarePoly(20)}
+	rest := &RestOp{OpBase: base, PrevToolDiameter: 12, StepOver: 0.5, Climb: true, Boundary: squarePoly(40)}
 	restPath, err := rest.Execute(millJob(4))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -32,7 +33,7 @@ func TestRestOpExecute(t *testing.T) {
 		t.Error("rest produced no cutting moves")
 	}
 
-	pocket := &PocketOp{OpBase: base, StepOver: 0.5, Climb: true, Boundary: squarePoly(20)}
+	pocket := &PocketOp{OpBase: base, StepOver: 0.5, Climb: true, Boundary: squarePoly(40)}
 	pocketPath, err := pocket.Execute(millJob(4))
 	if err != nil {
 		t.Fatalf("pocket Execute: %v", err)

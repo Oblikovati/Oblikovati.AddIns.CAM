@@ -64,6 +64,31 @@ func TestTrochoidalLoopGeometry(t *testing.T) {
 	}
 }
 
+// TestTrochoidalInsideEnvelopeNoGouge verifies that SideInside trochoidal offsets the loop
+// centre path inward by ToolRadius + LoopRadius so no arc endpoint gouges the pocket wall (#148).
+func TestTrochoidalInsideEnvelopeNoGouge(t *testing.T) {
+	const r, loopR = 2.0, 3.0
+	cmds, err := GenerateTrochoidal(square(40), []float64{-2}, testFeeds, TrochoidalParams{
+		ToolRadius: r, LoopRadius: loopR, Advance: 4, Side: SideInside, Climb: true,
+	})
+	if err != nil {
+		t.Fatalf("GenerateTrochoidal inside: %v", err)
+	}
+	for _, c := range cmds {
+		if c.Name != "G1" && c.Name != "G2" && c.Name != "G3" {
+			continue
+		}
+		x, hasX := c.Params["X"]
+		y, hasY := c.Params["Y"]
+		if !hasX || !hasY {
+			continue
+		}
+		if x < r-1e-6 || x > 40-r+1e-6 || y < r-1e-6 || y > 40-r+1e-6 {
+			t.Errorf("inside trochoidal move (%g,%g) violates wall clearance [2, 38]", x, y)
+		}
+	}
+}
+
 // TestTrochoidalErrors covers the degenerate loop/advance cases.
 func TestTrochoidalErrors(t *testing.T) {
 	for _, tc := range []struct {
