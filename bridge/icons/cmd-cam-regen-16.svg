@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Regenerate All Operations">
+  <title>Regenerate All Operations</title>
+  <desc>Recompute dirty toolpaths and re-post NC code.</desc>
+  <g id="layer-body">
+    <path d="M3.2,8 A4.8,4.8 0 1 1 11.4,11.4" fill="none" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+  <g id="layer-accent">
+    <polygon points="12.8,5.2 13.4,9.2 9.5,8.2" class="f-accent-selection-bright" fill="#2DD4BF"/>
+  </g>
+</svg>

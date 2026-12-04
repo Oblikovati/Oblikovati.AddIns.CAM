@@ -8,8 +8,8 @@ import (
 	"oblikovati.org/api/wire"
 )
 
-// TestModelSelectDialogPrechecksJobModel checks the Model Selection dialog lists the document's
-// solids with the current job's model pre-checked, plus Apply/Cancel.
+// TestModelSelectDialogPrechecksJobModel checks ShowModelSelectDialog switches the unified Right
+// Dock CAM Inspector to Model Selection with breadcrumbs, pre-checked solids, and Apply/Cancel footer.
 func TestModelSelectDialogPrechecksJobModel(t *testing.T) {
 	h := &recordingHost{bodies: []wire.BodyInfo{
 		{Index: 0, Name: "A", Solid: true, Visible: true},
@@ -22,8 +22,11 @@ func TestModelSelectDialogPrechecksJobModel(t *testing.T) {
 		t.Fatalf("ShowModelSelectDialog: %v", err)
 	}
 	win := h.dockWindows[len(h.dockWindows)-1]
-	if win.ID != ModelSelectDialogID || win.Title != "Model Selection" {
-		t.Errorf("window id/title = %q/%q", win.ID, win.Title)
+	if win.ID != CAMPanelID || win.Title != InspectorTitle {
+		t.Errorf("window id/title = %q/%q, want %q/%q", win.ID, win.Title, CAMPanelID, InspectorTitle)
+	}
+	if len(win.Breadcrumbs) != 2 || win.Breadcrumbs[1].ID != "model" {
+		t.Errorf("breadcrumbs = %+v, want [Job, Model Selection]", win.Breadcrumbs)
 	}
 	one, ok := findControl(win.Controls, func(c wire.PanelControlSpec) bool { return c.ID == "ms_model_1" })
 	if !ok || one.Value != "true" {
@@ -33,13 +36,12 @@ func TestModelSelectDialogPrechecksJobModel(t *testing.T) {
 	if zero.Value == "true" {
 		t.Error("body 0 should be unchecked")
 	}
-	if !hasButton(win.Controls, ModelSelectApplyCommandID) || !hasButton(win.Controls, ModelSelectCancelCommandID) {
-		t.Error("missing Apply/Cancel buttons")
+	if win.Footer == nil || win.Footer.PrimaryCommandID != ModelSelectApplyCommandID || win.Footer.SecondaryCommandID != ModelSelectCancelCommandID {
+		t.Errorf("missing Apply/Cancel footer: %+v", win.Footer)
 	}
 }
 
-// TestModelSelectApplyUpdatesJobModel checks toggling the checklist then Apply rewrites the job's
-// model bodies.
+// TestModelSelectApplyUpdatesJobModel checks toggling the checklist then Apply updates ModelBodies.
 func TestModelSelectApplyUpdatesJobModel(t *testing.T) {
 	h := &recordingHost{bodies: []wire.BodyInfo{
 		{Index: 0, Name: "A", Solid: true, Visible: true},

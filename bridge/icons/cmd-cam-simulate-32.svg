@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Simulate Toolpath">
+  <title>Simulate Toolpath</title>
+  <desc>Animate 3D cutter motion along feed, lead-in, and rapid moves.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,13.5 27.2,18.9 16,24.3 4.8,18.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="4.8,18.9 16,24.3 16,29.8 4.8,24.4" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="27.2,18.9 16,24.3 16,29.8 27.2,24.4" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M8.5,19.2 L15.5,22.0 L22.0,18.5" fill="none" class="s-status-success" stroke="#22C55E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="12.1" y="3.0" width="4.8" height="12.5" rx="0.8" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.15"/>
+    <path d="M12.6,6.5 L16.4,9.2 M12.6,10.5 L16.4,13.2" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.05"/>
+  </g>
+  <g id="layer-badge">
+    <circle class="f-icon-cutout" cx="25.0" cy="25.0" r="5.8" fill="#121317"/>
+    <circle class="f-status-success" cx="25.0" cy="25.0" r="4.6" fill="#22C55E" stroke="#0B2E18" stroke-width="0.9"/>
+    <polygon points="23.6,22.7 27.4,25.0 23.6,27.3" fill="#FFFFFF"/>
+  </g>
+</svg>

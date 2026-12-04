@@ -5,6 +5,7 @@ package bridge
 import (
 	"fmt"
 
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 )
 
@@ -81,8 +82,11 @@ func (e *Engine) pushToolpathOverlay(holes []DrillTarget) (string, error) {
 	if len(indices) == 0 {
 		return "", nil
 	}
-	green := []float32{0.1, 0.9, 0.2, 1.0}
-	if _, err := e.api.Graphics().AddLines(ToolpathOverlayID, coords, indices, green); err != nil {
+	err := e.setRoleLines(
+		ToolpathOverlayID, coords, indices,
+		types.OverlayRoleToolpathFeed, feedFallbackColor(1), types.GraphicsLineContinuous, true,
+	)
+	if err != nil {
 		return "", err
 	}
 	return ToolpathOverlayID, nil

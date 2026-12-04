@@ -8,16 +8,15 @@ import (
 	"oblikovati.org/api/wire"
 )
 
-// TestToolEditOverridesReflectInJobTools checks the tool-controller edit store: editing a tool
-// controller's fields overrides them in the job's tool list, while the base cutter (shape) is
-// preserved so operations still select the tool by shape.
+// TestToolEditOverridesReflectInJobTools checks editing a tool controller overrides its parameters
+// in jobTools while preserving the base cutter geometry.
 func TestToolEditOverridesReflectInJobTools(t *testing.T) {
 	e := NewEngine(&recordingHost{})
-	if _, err := e.ShowToolControllerEditor(0); err != nil { // seeds the override from the derived T1
+	if _, err := e.ShowToolControllerEditor(0); err != nil {
 		t.Fatalf("ShowToolControllerEditor: %v", err)
 	}
 	e.applyToolControllerEdit("tc_label", "Roughing mill")
-	e.applyToolControllerEdit("tc_spindle", "12000")
+	e.applyToolControllerEdit("tc_spindle", "12000 rpm")
 	e.applyToolControllerEdit("tc_dir", "Reverse")
 
 	tools := e.jobTools()
@@ -29,7 +28,8 @@ func TestToolEditOverridesReflectInJobTools(t *testing.T) {
 	}
 }
 
-// TestToolEditorDialogStructure checks the editor exposes the tool-controller fields.
+// TestToolEditorDialogStructure checks ShowToolControllerEditor renders into the unified CAM
+// Inspector with breadcrumbs, accordions, and explicit units (rpm, mm/min, s).
 func TestToolEditorDialogStructure(t *testing.T) {
 	h := &recordingHost{}
 	e := NewEngine(h)
@@ -37,10 +37,13 @@ func TestToolEditorDialogStructure(t *testing.T) {
 		t.Fatalf("ShowToolControllerEditor: %v", err)
 	}
 	win := h.dockWindows[len(h.dockWindows)-1]
-	if win.ID != ToolControllerEditID || win.Title != "Tool Controller" {
-		t.Errorf("window id/title = %q/%q", win.ID, win.Title)
+	if win.ID != CAMPanelID || win.Title != InspectorTitle {
+		t.Errorf("window id/title = %q/%q, want %q/%q", win.ID, win.Title, CAMPanelID, InspectorTitle)
 	}
-	for _, id := range []string{"tc_label", "tc_number", "tc_spindle", "tc_dir", "tc_hfeed", "tc_vfeed"} {
+	if len(win.Breadcrumbs) != 2 || win.Breadcrumbs[1].ID != "tool:0" {
+		t.Errorf("tool breadcrumbs = %+v, want [Job, tool:0]", win.Breadcrumbs)
+	}
+	for _, id := range []string{"tc_label", "tc_number", "tc_spindle", "tc_dir", "tc_hfeed", "tc_vfeed", "tc_spinup"} {
 		if _, ok := findControl(win.Controls, func(c wire.PanelControlSpec) bool { return c.ID == id }); !ok {
 			t.Errorf("missing field %q", id)
 		}

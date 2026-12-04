@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Slot &amp; Groove Milling">
+  <title>Slot &amp; Groove Milling</title>
+  <desc>Machine full-width channel along centerline.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,13.5 27.2,18.9 16,24.3 4.8,18.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="4.8,18.9 16,24.3 16,29.8 4.8,24.4" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="27.2,18.9 16,24.3 16,29.8 27.2,24.4" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <polygon points="9.5,20.2 20.5,14.8 23.2,16.2 12.2,21.6" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="1.0" stroke-linejoin="round"/>
+    <line x1="11.2" y1="20.7" x2="21.5" y2="15.6" class="s-status-success" stroke="#22C55E" stroke-width="1.65" stroke-linecap="round"/>
+    <rect x="13.7" y="3.0" width="4.6" height="13.2" rx="0.8" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.15"/>
+    <path d="M14.2,6.5 L17.8,9.2 M14.2,10.5 L17.8,13.2" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.05"/>
+  </g>
+</svg>

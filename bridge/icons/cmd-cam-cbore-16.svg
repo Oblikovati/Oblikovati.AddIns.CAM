@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Counterbore &amp; Countersink">
+  <title>Counterbore &amp; Countersink</title>
+  <desc>Stepped cylindrical or conical fastener recess.</desc>
+  <g id="layer-body">
+    <rect x="1.8" y="4.5" width="12.4" height="9.8" rx="0.8" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="0.95"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M4.2,4.5 H11.8 V8.6 H9.8 V14.3 H6.2 V8.6 H4.2 Z" class="f-icon-void-side s-accent-selection-bright" fill="#3A404F" stroke="#2DD4BF" stroke-width="1.0" stroke-linejoin="round"/>
+  </g>
+</svg>

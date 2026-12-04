@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Dogbone Corner Relief">
+  <title>Dogbone Corner Relief</title>
+  <desc>Overcut internal pocket corners for mating square parts.</desc>
+  <g id="layer-body">
+    <path d="M3,13 V5 H13" fill="none" class="s-icon-line-general" stroke="#D2D7E2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <circle cx="4.5" cy="4.5" r="2.6" fill="none" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.4"/>
+  </g>
+</svg>

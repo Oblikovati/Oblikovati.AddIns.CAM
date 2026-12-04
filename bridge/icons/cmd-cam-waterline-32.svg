@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="3D Waterline Constant-Z">
+  <title>3D Waterline Constant-Z</title>
+  <desc>Constant-Z contour finishing for steep 3D walls.</desc>
+  <g id="layer-body">
+    <polygon points="16,9.5 25,22.5 16,27.5 7,22.5" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <ellipse cx="16" cy="15.5" rx="4.2" ry="1.8" fill="none" class="s-status-success" stroke="#22C55E" stroke-width="1.45"/>
+    <ellipse cx="16" cy="19.2" rx="6.6" ry="2.7" fill="none" class="s-status-success" stroke="#22C55E" stroke-width="1.45"/>
+    <ellipse cx="16" cy="22.8" rx="9.0" ry="3.6" fill="none" class="s-status-success" stroke="#22C55E" stroke-width="1.45"/>
+    <path d="M20.6,2.8 H25.0 V13.6 A2.2,2.2 0 0 1 20.6,13.6 Z" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M21.1,6.3 L24.5,9.0 M21.1,10.2 L24.5,12.9" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.0"/>
+  </g>
+</svg>

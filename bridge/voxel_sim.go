@@ -123,9 +123,9 @@ func (e *Engine) drawVoxelFrame() {
 	tip := e.simPath[idx]
 	e.mu.Unlock()
 	scaleToHost(coords)
-	_, _ = e.api.Graphics().AddMesh(SimStockID, coords, indices, []float32{0.72, 0.66, 0.5, 1})
+	_ = e.setRoleMesh(SimStockID, coords, indices, types.OverlayRoleStock, stockFallbackColor(1))
 	marker := []float64{tip.X / cmToMM, tip.Y / cmToMM, tip.Z / cmToMM}
-	_, _ = e.api.Graphics().AddPoints(SimToolID, marker, types.GraphicsPointSquare, []float32{1, 0.2, 0.1, 1})
+	_, _ = e.api.Graphics().AddPoints(SimToolID, marker, types.GraphicsPointSquare, rapidFallbackColor(1))
 }
 
 // scaleToHost converts a millimetre coordinate stream in place to the host's centimetres.

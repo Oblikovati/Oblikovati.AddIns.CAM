@@ -4,16 +4,16 @@ package bridge
 
 import (
 	"fmt"
+	"strconv"
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 )
 
-// ToolsBrowserID is the stable dockable-window id of the CAM tool-library browser.
+// ToolsBrowserID is the stable centered modal dialog id for the CAM Tool Library Manager.
 const ToolsBrowserID = "com.oblikovati.cam.tools"
 
-// showToolLibraryAction opens (or refreshes) the tool-library browser.
 func (e *Engine) showToolLibraryAction() (*JobResult, error) {
 	tools := e.jobTools()
 	if _, err := e.showToolLibrary(tools); err != nil {
@@ -22,77 +22,163 @@ func (e *Engine) showToolLibraryAction() (*JobResult, error) {
 	return &JobResult{Summary: fmt.Sprintf("CAM: tool library open (%d tool(s)).", len(tools))}, nil
 }
 
-// showToolLibrary builds the tool-library dockable window: one row per loaded tool (the primary
-// end mill plus the library tools) and buttons to add/remove tools.
+// ShowToolLibraryModal opens the centered Tool Library Manager modal with a PanelTable of tools.
+//
+//	_, err := eng.ShowToolLibraryModal()
+func (e *Engine) ShowToolLibraryModal() (wire.OKResult, error) {
+	return e.showToolLibrary(e.jobTools())
+}
+
 func (e *Engine) showToolLibrary(tools []ToolController) (wire.OKResult, error) {
-	controls := []wire.PanelControlSpec{client.PanelLabel("hdr", "— Tool library —")}
-	for i, tc := range tools {
-		controls = append(controls, client.PanelLabel(fmt.Sprintf("t%d", i), toolRow(tc)))
+	e.mu.Lock()
+	e.toolsModalOpen = true
+	sel := e.editingTool
+	e.mu.Unlock()
+	return e.api.Dialogs().ShowModal(toolLibraryModalSpec(tools, sel))
+}
+
+func (e *Engine) refreshOpenToolLibraryModal(tools []ToolController) (wire.OKResult, error) {
+	e.mu.Lock()
+	open, sel := e.toolsModalOpen, e.editingTool
+	e.mu.Unlock()
+	if open {
+		return e.api.Dialogs().UpdateModal(toolLibraryModalSpec(tools, sel))
 	}
-	controls = append(controls,
-		client.PanelSeparator(),
+	return e.showToolLibrary(tools)
+}
+
+func toolLibraryModalSpec(tools []ToolController, selectedIdx int) wire.ModalDialogSpec {
+	if selectedIdx < 0 || selectedIdx >= len(tools) {
+		selectedIdx = 0
+	}
+	selectedKey := fmt.Sprintf("tool:%d", selectedIdx)
+	return wire.ModalDialogSpec{
+		ID:          ToolsBrowserID,
+		Title:       "Tool Library Manager",
+		OKLabel:     "Apply Library",
+		CancelLabel: "Close",
+		WidthPx:     620,
+		HeightPx:    420,
+		Controls: []wire.PanelControlSpec{
+			toolLibraryTable(tools, selectedKey),
+			toolLibraryActionsGrid(),
+		},
+	}
+}
+
+func toolLibraryTable(tools []ToolController, selectedKey string) wire.PanelControlSpec {
+	cols := []string{"#", "Description", "Shape", "Ø (mm)", "Flutes", "RPM", "Feed (mm/min)"}
+	rows := make([]wire.TableRow, 0, len(tools))
+	for i, tc := range tools {
+		rows = append(rows, wire.TableRow{
+			Key: fmt.Sprintf("tool:%d", i),
+			Cells: []string{
+				fmt.Sprintf("T%d", tc.ToolNumber),
+				tc.Label,
+				tc.Tool.ShapeType,
+				num(tc.Tool.Diameter),
+				strconv.Itoa(tc.Tool.Flutes),
+				num(tc.SpindleSpeed),
+				num(tc.HorizFeed),
+			},
+		})
+	}
+	return client.PanelTable("tool_table", cols, rows, selectedKey)
+}
+
+func toolLibraryActionsGrid() wire.PanelControlSpec {
+	thirds := []types.GridTrack{client.TrackFr(1), client.TrackFr(1), client.TrackFr(1)}
+	return client.PanelGrid("tool_actions", thirds, 6, 6,
 		client.PanelButton("add_em", "Add End Mill", AddEndmillCommandID),
 		client.PanelButton("add_dr", "Add Drill", AddDrillCommandID),
 		client.PanelButton("add_bn", "Add Ball-nose", AddBallnoseCommandID),
 		client.PanelButton("rm", "Remove Tool", RemoveToolCommandID),
-		client.PanelSeparator(),
-		client.PanelButton("export", "Export Library…", ExportToolsCommandID),
-		client.PanelButton("import", "Import Library…", ImportToolsCommandID),
+		client.PanelButton("import", "Import JSON…", ImportToolsCommandID),
+		client.PanelButton("export", "Export JSON…", ExportToolsCommandID),
 	)
-	return e.api.DockableWindows().Set(wire.DockableWindowSpec{
-		ID: ToolsBrowserID, Title: "CAM Tools", Dock: types.DockLeft, Visible: true, Controls: controls,
-	})
 }
 
-// toolRow formats one tool-library row: "T2 Drill 5mm — drill ⌀5 / F100".
-func toolRow(tc ToolController) string {
-	return fmt.Sprintf("T%d %s — %s ⌀%g / F%g", tc.ToolNumber, tc.Label, tc.Tool.ShapeType, tc.Tool.Diameter, tc.VertFeed)
+func (e *Engine) applyToolLibraryModalEdit(controlID, value string) {
+	if controlID == "tool_table" && isToolNode(value) {
+		e.setEditingTool(toolIndexOf(value))
+	}
 }
 
-// addToolAction adds a default tool of the given cutter shape to the library, persists it, and
-// refreshes the browser.
+func (e *Engine) onToolLibraryModalClosed(accepted bool) {
+	e.mu.Lock()
+	e.toolsModalOpen = false
+	e.mu.Unlock()
+	if accepted {
+		e.launchRun(func() (*JobResult, error) {
+			e.syncJobTools()
+			_, _ = e.ShowBrowserTree()
+			return &JobResult{Summary: "CAM: tool library applied."}, nil
+		})
+	}
+}
+
+func (e *Engine) syncJobTools() {
+	tools := e.jobTools()
+	e.mu.Lock()
+	if e.lastJob != nil {
+		e.lastJob.Tools = tools
+		e.jobDirty = true
+	}
+	e.mu.Unlock()
+}
+
 func (e *Engine) addToolAction(shape string) (*JobResult, error) {
 	e.mu.Lock()
 	e.library.add(newTool(shape))
-	e.toolEdits = nil // tool indices shifted; drop stale edits
+	e.toolEdits = nil
 	e.mu.Unlock()
-	_ = e.SaveToolLibrary() // best-effort: persist when a document is open
+	e.syncJobTools()
+	_ = e.SaveToolLibrary()
 	tools := e.jobTools()
-	if _, err := e.showToolLibrary(tools); err != nil {
+	if _, err := e.refreshOpenToolLibraryModal(tools); err != nil {
 		return nil, err
 	}
+	_, _ = e.ShowBrowserTree()
 	return &JobResult{Summary: fmt.Sprintf("CAM: added a %s; library has %d tool(s).", shape, len(tools))}, nil
 }
 
-// removeToolAction drops the last library tool, persists, and refreshes the browser.
 func (e *Engine) removeToolAction() (*JobResult, error) {
 	e.mu.Lock()
 	removed := e.library.removeLast()
-	e.toolEdits = nil // tool indices shifted; drop stale edits
+	e.toolEdits = nil
 	e.mu.Unlock()
 	if !removed {
 		return &JobResult{Summary: "CAM: tool library is empty (the primary end mill always stays)."}, nil
 	}
+	e.syncJobTools()
 	_ = e.SaveToolLibrary()
 	tools := e.jobTools()
-	if _, err := e.showToolLibrary(tools); err != nil {
+	if _, err := e.refreshOpenToolLibraryModal(tools); err != nil {
 		return nil, err
 	}
+	_, _ = e.ShowBrowserTree()
 	return &JobResult{Summary: fmt.Sprintf("CAM: removed a tool; library has %d tool(s).", len(tools))}, nil
 }
 
-// newTool returns a sensible default tool controller for a cutter shape (its number is assigned
-// by the library on add).
 func newTool(shape string) ToolController {
 	switch shape {
 	case "drill":
-		return ToolController{Label: "Drill 3mm", SpindleSpeed: 2500, SpindleDir: "Forward",
-			VertFeed: 90, HorizFeed: 90, Tool: ToolBit{Name: "Drill 3mm", ShapeType: "drill", Diameter: 3, Flutes: 2}}
+		return ToolController{
+			Label: "Drill 3mm", SpindleSpeed: 2500, SpindleDir: "Forward",
+			VertFeed: 90, HorizFeed: 90,
+			Tool: ToolBit{Name: "Drill 3mm", ShapeType: "drill", Diameter: 3, Flutes: 2},
+		}
 	case "ballend":
-		return ToolController{Label: "Ball-nose 3mm", SpindleSpeed: 8000, SpindleDir: "Forward",
-			VertFeed: 80, HorizFeed: 240, Tool: ToolBit{Name: "Ball-nose 3mm", ShapeType: "ballend", Diameter: 3, Flutes: 2}}
-	default: // endmill
-		return ToolController{Label: "End mill 4mm", SpindleSpeed: 7000, SpindleDir: "Forward",
-			VertFeed: 90, HorizFeed: 270, Tool: ToolBit{Name: "End mill 4mm", ShapeType: "endmill", Diameter: 4, Flutes: 4}}
+		return ToolController{
+			Label: "Ball-nose 3mm", SpindleSpeed: 8000, SpindleDir: "Forward",
+			VertFeed: 80, HorizFeed: 240,
+			Tool: ToolBit{Name: "Ball-nose 3mm", ShapeType: "ballend", Diameter: 3, Flutes: 2},
+		}
+	default:
+		return ToolController{
+			Label: "End mill 4mm", SpindleSpeed: 7000, SpindleDir: "Forward",
+			VertFeed: 90, HorizFeed: 270,
+			Tool: ToolBit{Name: "End mill 4mm", ShapeType: "endmill", Diameter: 4, Flutes: 4},
+		}
 	}
 }

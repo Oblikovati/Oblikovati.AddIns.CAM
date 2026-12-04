@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Holding Tabs Dress-Up">
+  <title>Holding Tabs Dress-Up</title>
+  <desc>Add bridge tabs along contour profile.</desc>
+  <g id="layer-body">
+    <line x1="1.5" y1="12" x2="14.5" y2="12" class="s-icon-line-general" stroke="#D2D7E2" stroke-width="1.2"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M2,10.5 H5.5 V6.5 H10.5 V10.5 H14" fill="none" class="s-accent-work" stroke="#F59E0B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -3,215 +3,176 @@
 package bridge
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
-	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
-	"oblikovati.org/cam/bridge/feeds"
 )
 
-// CAMPanelID is the stable dockable-window id the CAM add-in owns.
-const CAMPanelID = "com.oblikovati.cam.panel"
+const (
+	// CAMPanelID is the single Right Dock CAM Inspector window identifier.
+	CAMPanelID = "com.oblikovati.cam.panel"
 
-// ShowPanel creates (or replaces) the CAM dockable window: the post-processor choice, the
-// drilling plunge feed, and a Generate button. Edits arrive as panel.valueChanged events
-// (applyPanelEdit).
+	// InspectorTitle is the caption of the unified Right Dock CAM Inspector.
+	InspectorTitle = "CAM Inspector"
+
+	// InspectorPreferredWidth is the host-clamped logical width (px) of the Right Dock CAM Inspector.
+	InspectorPreferredWidth = 310
+)
+
+// ShowPanel switches the unified Right Dock CAM Inspector to Job Settings and makes it visible.
+//
+//	_, err := eng.ShowPanel()
 func (e *Engine) ShowPanel() (wire.OKResult, error) {
-	e.mu.Lock()
-	postName, feed, cut, body, material, flutes := e.postName, e.plungFeed, e.cut, e.targetBody, e.material, e.flutes
-	spinUp, workOffset := e.spinUpSecs, e.workOffset
-	e.mu.Unlock()
-	return e.api.DockableWindows().Set(wire.DockableWindowSpec{
-		ID:      CAMPanelID,
-		Title:   "CAM",
-		Dock:    types.DockRight,
-		Visible: true,
-		Controls: []wire.PanelControlSpec{
-			client.PanelLabel("hdr", "— CAM job —"),
-			client.PanelButton("newjob", "New Job…", NewJobCommandID),
-			client.PanelDropdown("post", "Post processor", postOptions(), postName),
-			client.PanelTextBox("work_offset", "Work offset (1=G54)", strconv.Itoa(workOffsetOrOne(workOffset))),
-			client.PanelTextBox("body", "Body index", strconv.Itoa(body)),
-			client.PanelTextBox("plunge_feed", "Feed (mm/min)", num(feed)),
-			client.PanelDropdown("material", "Material (feeds & speeds)", feeds.Materials(), material),
-			client.PanelTextBox("tool_dia", "Tool ⌀ (mm)", num(cut.ToolDiameter)),
-			client.PanelTextBox("flutes", "Flutes", strconv.Itoa(flutes)),
-			client.PanelTextBox("spin_up", "Spin-up (s)", num(spinUp)),
-			client.PanelTextBox("step_down", "Step-down (mm)", num(cut.StepDown)),
-			client.PanelTextBox("step_over", "Step-over (×⌀)", num(cut.StepOver)),
-			client.PanelTextBox("cut_depth", "Cut depth (mm, 0=thru)", num(cut.CutDepth)),
-			client.PanelTextBox("stock_xy", "Stock margin XY (mm)", num(cut.StockXYMargin)),
-			client.PanelTextBox("stock_top", "Stock margin top (mm)", num(cut.StockTopMargin)),
-			client.PanelTextBox("clearance", "Clearance above (mm)", num(cut.ClearanceAbove)),
-			client.PanelTextBox("retract", "Retract above (mm)", num(cut.RetractAbove)),
-			client.PanelSeparator(),
-			client.PanelButton("drill", "Drilling", GenerateJobCommandID),
-			client.PanelButton("profile", "Profile", GenerateProfileCommandID),
-			client.PanelButton("pocket", "Pocket", GeneratePocketCommandID),
-			client.PanelButton("adaptive", "Adaptive", GenerateAdaptiveCommandID),
-			client.PanelButton("rest", "Rest", GenerateRestCommandID),
-			client.PanelButton("trochoidal", "Trochoidal", GenerateTrochoidalCommandID),
-			client.PanelButton("slot", "Slot", GenerateSlotCommandID),
-			client.PanelButton("probe", "Probe", GenerateProbeCommandID),
-			client.PanelButton("boreprobe", "Bore Probe", GenerateBoreProbeCommandID),
-			client.PanelButton("bossprobe", "Boss Probe", GenerateBossProbeCommandID),
-			client.PanelButton("toolprobe", "Tool Probe", GenerateToolProbeCommandID),
-			client.PanelButton("helix", "Helix bore", GenerateHelixCommandID),
-			client.PanelButton("thread", "Thread mill", GenerateThreadMillCommandID),
-			client.PanelButton("counterbore", "Counterbore", GenerateCounterboreCommandID),
-			client.PanelButton("tapping", "Tapping", GenerateTappingCommandID),
-			client.PanelButton("countersink", "Countersink", GenerateCountersinkCommandID),
-			client.PanelButton("face", "Face", GenerateMillFaceCommandID),
-			client.PanelButton("engrave", "Engrave", GenerateEngraveCommandID),
-			client.PanelButton("chamfer", "Chamfer", GenerateChamferCommandID),
-			client.PanelButton("vcarve", "V-Carve", GenerateVCarveCommandID),
-			client.PanelButton("surface", "3D Surface", GenerateSurfaceCommandID),
-			client.PanelButton("crosshatch", "3D Crosshatch", GenerateCrosshatchCommandID),
-			client.PanelButton("waterline", "Waterline", GenerateWaterlineCommandID),
-			client.PanelButton("all", "Generate All", GenerateAllCommandID),
-			client.PanelSeparator(),
-			client.PanelButton("preview", "Preview profile", PreviewProfileCommandID),
-			client.PanelButton("clearpreview", "Clear preview", ClearPreviewCommandID),
-			client.PanelButton("tools", "Tools…", ShowToolsCommandID),
-			client.PanelButton("ops", "Operations…", ShowOperationsCommandID),
-			client.PanelButton("editop", "Edit Op…", EditOperationCommandID),
-			client.PanelButton("savegcode", "Save G-code…", SaveGCodeCommandID),
-		},
-	})
+	e.selectInspectorMode(InspectorModeJob)
+	return e.registerInspector(true)
 }
 
-// applyMaterialFeedsLocked recomputes the plunge feed and spindle speed from the selected
-// material and tool diameter via the feeds & speeds calculator. The cutting feed is 3× the
-// plunge, so the plunge is set to a third of the recommended cutting feed. The caller must hold
-// e.mu; an unknown material / bad tool leaves the current feeds unchanged.
-func (e *Engine) applyMaterialFeedsLocked() {
-	rec, err := feeds.Recommend(e.material, e.cut.ToolDiameter, e.flutes)
+func (e *Engine) showPanelAction() (*JobResult, error) {
+	if _, err := e.ShowPanel(); err != nil {
+		return nil, err
+	}
+	return &JobResult{Summary: "CAM: inspector open."}, nil
+}
+
+// registerInspector builds and submits the single Right Dock CAM Inspector for the active context.
+func (e *Engine) registerInspector(visible bool) (wire.OKResult, error) {
+	spec, err := e.buildInspectorSpec(visible)
 	if err != nil {
+		return wire.OKResult{}, err
+	}
+	return e.api.DockableWindows().Set(spec)
+}
+
+func (e *Engine) buildInspectorSpec(visible bool) (wire.DockableWindowSpec, error) {
+	e.mu.Lock()
+	mode := e.inspectorMode
+	e.mu.Unlock()
+	if mode == "" {
+		mode = InspectorModeJob
+	}
+	crumbs, controls, footer, err := e.inspectorContentForMode(mode)
+	if err != nil {
+		return wire.DockableWindowSpec{}, err
+	}
+	return wire.DockableWindowSpec{
+		ID:          CAMPanelID,
+		Title:       InspectorTitle,
+		IconSVG:     iconSVG("cmd-cam-tree-16"),
+		Dock:        types.DockRight,
+		Visible:     visible,
+		Placement:   inspectorPlacement(),
+		Breadcrumbs: crumbs,
+		Controls:    controls,
+		Footer:      footer,
+	}, nil
+}
+
+func inspectorPlacement() *wire.DockPlacementSpec {
+	return &wire.DockPlacementSpec{
+		Slot:           types.DockRight,
+		PreferredWidth: InspectorPreferredWidth,
+		Startup:        types.StartupWithEnvironment,
+		EnvironmentID:  CAMEnvironmentID,
+	}
+}
+
+func (e *Engine) inspectorContentForMode(mode InspectorMode) ([]wire.BreadcrumbItem, []wire.PanelControlSpec, *wire.PanelFooterSpec, error) {
+	switch mode {
+	case InspectorModeOperation:
+		crumbs, controls, footer := e.operationInspectorView()
+		return crumbs, controls, footer, nil
+	case InspectorModeModel:
+		return e.modelInspectorView()
+	case InspectorModeToolController:
+		crumbs, controls, footer := e.toolControllerInspectorView()
+		return crumbs, controls, footer, nil
+	default:
+		crumbs, controls, footer := e.jobInspectorView()
+		return crumbs, controls, footer, nil
+	}
+}
+
+// navigateBreadcrumb switches the unified CAM Inspector context when an ancestor breadcrumb is clicked.
+func (e *Engine) navigateBreadcrumb(breadcrumbID string) {
+	if idx, ok := opIndexOf(breadcrumbID); ok {
+		e.selectInspectorOp(idx)
+		e.runAndRefreshTree(e.refreshInspectorAction)
 		return
 	}
-	e.spindleSpeed = float64(rec.RPM)
-	e.plungFeed = rec.FeedRate / 3
+	switch {
+	case breadcrumbID == "job":
+		e.selectInspectorMode(InspectorModeJob)
+		e.runAndRefreshTree(e.refreshInspectorAction)
+	case breadcrumbID == "model":
+		e.selectInspectorMode(InspectorModeModel)
+		e.runAndRefreshTree(e.showModelSelectAction)
+	case isToolNode(breadcrumbID):
+		e.setEditingTool(toolIndexOf(breadcrumbID))
+		e.mu.Lock()
+		e.inspectorMode = InspectorModeToolController
+		e.mu.Unlock()
+		e.runAndRefreshTree(e.showToolEditAction)
+	}
 }
 
-// applyPanelEdit writes one edited panel value back into the engine, keyed by control id.
-func (e *Engine) applyPanelEdit(controlID, value string) {
+func (e *Engine) refreshInspectorAction() (*JobResult, error) {
+	if _, err := e.registerInspector(true); err != nil {
+		return nil, err
+	}
+	return &JobResult{Summary: fmt.Sprintf("CAM: inspector → %s.", e.currentInspectorMode())}, nil
+}
+
+func (e *Engine) currentInspectorMode() InspectorMode {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch controlID {
-	case "post":
-		if v := strings.TrimSpace(value); v == "linuxcnc" || v == "grbl" || v == "fanuc" || v == "marlin" || v == "haas" || v == "heidenhain" {
-			e.postName = v
-		}
-	case "body":
-		if b := int(panelNum(value, float64(e.targetBody))); b >= 0 {
-			e.targetBody = b
-		}
-	case "plunge_feed":
-		e.plungFeed = panelNum(value, e.plungFeed)
-	case "material":
-		if _, ok := feeds.Lookup(value); ok {
-			e.material = strings.ToLower(strings.TrimSpace(value))
-			e.applyMaterialFeedsLocked()
-		}
-	case "tool_dia":
-		if d := panelNum(value, e.cut.ToolDiameter); d > 0 {
-			e.cut.ToolDiameter = d
-			e.applyMaterialFeedsLocked() // a new diameter changes the recommended RPM/feed
-		}
-	case "flutes":
-		if f := int(panelNum(value, float64(e.flutes))); f > 0 {
-			e.flutes = f
-			e.applyMaterialFeedsLocked() // more flutes → a faster feed at the same RPM
-		}
-	case "spin_up":
-		if s := panelNum(value, e.spinUpSecs); s >= 0 {
-			e.spinUpSecs = s
-		}
-	case "work_offset":
-		if w := int(panelNum(value, float64(workOffsetOrOne(e.workOffset)))); w >= 1 && w <= 6 {
-			e.workOffset = w
-		}
-	case "step_down":
-		e.cut.StepDown = panelNum(value, e.cut.StepDown)
-	case "step_over":
-		if s := panelNum(value, e.cut.StepOver); s > 0 {
-			e.cut.StepOver = s
-		}
-	case "cut_depth":
-		e.cut.CutDepth = panelNum(value, e.cut.CutDepth)
-	case "stock_xy":
-		e.cut.StockXYMargin = panelNum(value, e.cut.StockXYMargin)
-	case "stock_top":
-		e.cut.StockTopMargin = panelNum(value, e.cut.StockTopMargin)
-	case "clearance":
-		e.cut.ClearanceAbove = panelNum(value, e.cut.ClearanceAbove)
-	case "retract":
-		e.cut.RetractAbove = panelNum(value, e.cut.RetractAbove)
-	case "out_file":
-		e.outputFile = strings.TrimSpace(value)
-	case "post_args":
-		e.postArguments = value
-	case "order_by":
-		if value == "Fixture" || value == "Tool" || value == "Operation" {
-			e.orderBy = value
-		}
-	case "split_output":
-		e.splitOutput = value == "true"
-	case "stock_method":
-		e.stockMethod = stockMethodOrExtend(value)
-	case "stock_box_l":
-		e.stockBoxL = panelNum(value, e.stockBoxL)
-	case "stock_box_w":
-		e.stockBoxW = panelNum(value, e.stockBoxW)
-	case "stock_box_h":
-		e.stockBoxH = panelNum(value, e.stockBoxH)
-	case "stock_cyl_r":
-		e.stockCylR = panelNum(value, e.stockCylR)
-	case "stock_cyl_h":
-		e.stockCylH = panelNum(value, e.stockCylH)
-	case "stock_existing_body":
-		if b := int(panelNum(value, float64(e.stockExisting))); b >= 0 {
-			e.stockExisting = b
-		}
+	if e.inspectorMode == "" {
+		return InspectorModeJob
+	}
+	return e.inspectorMode
+}
+
+// routeInspectorEdit routes a PanelValueChangedEvent from CAMPanelID to the active context handler.
+func (e *Engine) routeInspectorEdit(controlID, value string) {
+	switch {
+	case strings.HasPrefix(controlID, "ms_model_"):
+		e.applyModelSelectEdit(controlID, value)
+	case strings.HasPrefix(controlID, "tc_"):
+		e.applyToolControllerEdit(controlID, value)
+	case e.currentInspectorMode() == InspectorModeOperation:
+		e.handleOpEditorEdit(controlID, value)
 	default:
-		e.applyWCSEditLocked(controlID, value)
-	}
-}
-
-// applyWCSEditLocked toggles a G54–G59 fixture checkbox ("wcs_1".."wcs_6") and re-derives the
-// active work offset as the lowest checked fixture. The caller holds e.mu.
-func (e *Engine) applyWCSEditLocked(controlID, value string) {
-	if !strings.HasPrefix(controlID, "wcs_") {
-		return
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(controlID, "wcs_"))
-	if err != nil || n < 1 || n > 6 {
-		return
-	}
-	if e.wcs == nil {
-		e.wcs = map[int]bool{}
-	}
-	e.wcs[n] = value == "true"
-	e.workOffset = lowestWCS(e.wcs)
-}
-
-// lowestWCS returns the lowest checked fixture (1..6), or 1 (G54) when none is checked.
-func lowestWCS(wcs map[int]bool) int {
-	for n := 1; n <= 6; n++ {
-		if wcs[n] {
-			return n
+		e.applyPanelEdit(controlID, value)
+		if controlID == "stock_method" {
+			e.launchRun(e.refreshInspectorAction)
 		}
 	}
-	return 1
 }
 
-// num formats a parameter value for a panel text box (no trailing zeros).
+func valueEditorUnit(id, label, value, unit string) wire.PanelControlSpec {
+	return wire.PanelControlSpec{
+		Kind:  types.PanelValueEditor,
+		ID:    id,
+		Text:  label,
+		Value: value,
+		Unit:  unit,
+	}
+}
+
+func accordionControl(id, title string, collapsed bool, children ...wire.PanelControlSpec) wire.PanelControlSpec {
+	return wire.PanelControlSpec{
+		Kind:      types.PanelAccordion,
+		ID:        id,
+		Title:     title,
+		Collapsed: collapsed,
+		Children:  children,
+	}
+}
+
 func num(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 
-// panelNum reads the leading number from a form value (e.g. "120 mm/min" → 120), keeping the
-// fallback when the field is empty or half-typed.
 func panelNum(value string, fallback float64) float64 {
 	fields := strings.Fields(value)
 	if len(fields) == 0 {

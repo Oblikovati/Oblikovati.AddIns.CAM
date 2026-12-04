@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/cam/bridge/geom2d"
 )
@@ -84,7 +85,8 @@ func (e *Engine) finishMillJob(job *Job, boundary geom2d.Polygon, verb string) (
 		return nil, err
 	}
 	overlayID, _ := e.pushContourOverlay(boundary, job.Stock.TopZ())
-	_ = e.clearToolpathPreview() // the committed overlay replaces any transient preview
+	e.pushStockWireframe(job.Stock)
+	_ = e.clearToolpathPreview()
 	lines := countLines(gcodeText)
 	e.mu.Lock()
 	source, estimate := e.sectionSource, e.lastEstimate
@@ -349,10 +351,13 @@ func (e *Engine) pushContourOverlay(boundary geom2d.Polygon, z float64) (string,
 	}
 	indices := make([]int, 0, len(boundary)*2)
 	for i := range boundary {
-		indices = append(indices, i, (i+1)%len(boundary)) // close the loop
+		indices = append(indices, i, (i+1)%len(boundary))
 	}
-	green := []float32{0.1, 0.9, 0.2, 1.0}
-	if _, err := e.api.Graphics().AddLines(ToolpathOverlayID, coords, indices, green); err != nil {
+	err := e.setRoleLines(
+		ToolpathOverlayID, coords, indices,
+		types.OverlayRoleToolpathFeed, feedFallbackColor(1), types.GraphicsLineContinuous, true,
+	)
+	if err != nil {
 		return "", err
 	}
 	return ToolpathOverlayID, nil

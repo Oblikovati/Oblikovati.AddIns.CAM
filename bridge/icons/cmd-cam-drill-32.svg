@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Hole Drilling">
+  <title>Hole Drilling</title>
+  <desc>Detect cylindrical bores and post peck/spot drilling cycle.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,13.5 27.2,18.9 16,24.3 4.8,18.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="4.8,18.9 16,24.3 16,29.8 4.8,24.4" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="27.2,18.9 16,24.3 16,29.8 27.2,24.4" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <ellipse cx="16" cy="19.2" rx="3.8" ry="1.9" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="1.05"/>
+    <line x1="16" y1="19.2" x2="16" y2="27.5" class="s-icon-line-center" stroke="#38BDF8" stroke-width="1.2" stroke-dasharray="2.5 1.4"/>
+    <polygon class="f-icon-mod-front s-icon-mod-stroke" points="13.4,2.8 18.6,2.8 18.6,15.6 16.0,18.8 13.4,15.6" fill="#8172FA" stroke="#1D1840" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M13.8,6.0 L18.2,8.6 M13.8,9.8 L18.2,12.4" class="s-accent-brand" stroke="#8172FA" stroke-width="0.9"/><path d="M13.8,6.0 L18.2,8.6 M13.8,9.8 L18.2,12.4" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.0"/>
+  </g>
+</svg>

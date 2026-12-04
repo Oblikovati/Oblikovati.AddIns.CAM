@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"oblikovati.org/api/types"
-	"oblikovati.org/api/wire"
 	"oblikovati.org/cam/bridge/gcode"
 	"oblikovati.org/cam/bridge/gen"
 	"oblikovati.org/cam/bridge/geom2d"
@@ -332,8 +331,8 @@ func (e *Engine) RunVCarveJobOnHost(bodyIndex int) (*JobResult, error) {
 	return e.postPreviewResult(job, "v-carved the outline region")
 }
 
-// postPreviewResult runs the job, remembers it (for the operations browser + Save), pushes a
-// two-colour toolpath preview (cuts green, rapids grey), and posts the G-code.
+// postPreviewResult runs the job, remembers it, pushes semantic toolpath + stock overlays,
+// and posts the machine G-code.
 func (e *Engine) postPreviewResult(job *Job, verb string) (*JobResult, error) {
 	results, err := job.GenerateAll()
 	if err != nil {
@@ -345,11 +344,13 @@ func (e *Engine) postPreviewResult(job *Job, verb string) (*JobResult, error) {
 	job.PostProcessor = e.postName
 	e.lastJob = job
 	e.lastEstimate = estimate
+	e.jobDirty = false
 	postName := e.postName
 	e.mu.Unlock()
 
 	overlayID, _ := e.pushToolpathPreview(results)
-	_ = e.clearToolpathPreview() // the committed overlay replaces any transient preview
+	e.pushStockWireframe(job.Stock)
+	_ = e.clearToolpathPreview()
 	gcodeText, err := e.postProgram(postName, results)
 	if err != nil {
 		return nil, err
@@ -362,43 +363,23 @@ func (e *Engine) postPreviewResult(job *Job, verb string) (*JobResult, error) {
 	}, nil
 }
 
-// pushToolpathPreview draws the generated toolpath as two overlays: cutting moves in green
-// and rapids in grey, so the path reads at a glance. Both are drawn ON TOP of the model so the
-// toolpath is not occluded by the solid stock (the cut lies at the cut depth, inside the part).
-// Best-effort.
+// pushToolpathPreview draws the generated toolpath using semantic ColorRoles and fallback RGBs
+// for Feed (#22C55E), Lead (#F59E0B), Retract (#38BDF8), and Rapid (#F43F5E) moves.
 func (e *Engine) pushToolpathPreview(results []OperationResult) (string, error) {
-	var rapids, cuts PreviewLines
-	for _, r := range results {
-		rr, cc := ToolpathPreview(r.Path)
-		rapids, cuts = mergeLines(rapids, rr), mergeLines(cuts, cc)
-	}
-	if len(cuts.Indices) > 0 {
-		if err := e.addLinesOnTop(ToolpathOverlayID, cuts.Coords, cuts.Indices, []float32{0.1, 0.9, 0.2, 1}); err != nil {
+	classified := mergeClassifiedResults(results)
+	if len(classified.Feed.Indices) > 0 {
+		err := e.setRoleLines(
+			ToolpathOverlayID, classified.Feed.Coords, classified.Feed.Indices,
+			types.OverlayRoleToolpathFeed, feedFallbackColor(1), types.GraphicsLineContinuous, true,
+		)
+		if err != nil {
 			return "", err
 		}
 	}
-	if len(rapids.Indices) > 0 {
-		_ = e.addLinesOnTop(RapidOverlayID, rapids.Coords, rapids.Indices, []float32{0.6, 0.6, 0.6, 1})
-	}
+	_ = e.setOrDeleteRoleLines(LeadOverlayID, classified.Lead, types.OverlayRoleToolpathLead, leadFallbackColor(1), types.GraphicsLineContinuous)
+	_ = e.setOrDeleteRoleLines(RetractOverlayID, classified.Retract, types.OverlayRoleToolpathRetract, retractFallbackColor(1), types.GraphicsLineContinuous)
+	_ = e.setOrDeleteRoleLines(RapidOverlayID, classified.Rapid, types.OverlayRoleToolpathRapid, rapidFallbackColor(1), types.GraphicsLineDashed)
 	return ToolpathOverlayID, nil
-}
-
-// addLinesOnTop submits an indexed line list as a persistent overlay drawn on top of the model
-// (depth test disabled), so the toolpath reads over the stock instead of being hidden inside it.
-// The client's AddLines convenience wrapper omits OnTop, which is why the toolpath was occluded.
-func (e *Engine) addLinesOnTop(clientID string, coords []float64, indices []int, color []float32) error {
-	_, err := e.api.Graphics().Set(wire.SetClientGraphicsArgs{
-		ClientId: clientID,
-		Lane:     string(types.GraphicsLanePersistent),
-		Nodes: []wire.GraphicsNode{{Primitives: []wire.GraphicsPrimitive{{
-			Kind:        string(types.GraphicsLines),
-			Coordinates: coords,
-			Indices:     indices,
-			Color:       color,
-			OnTop:       true,
-		}}}},
-	})
-	return err
 }
 
 // mergeLines concatenates two line lists, re-basing the second's indices onto the first.
