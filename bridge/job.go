@@ -46,6 +46,9 @@ func (j *Job) GenerateAll() ([]OperationResult, error) {
 			return nil, err
 		}
 		tc, _ := j.toolController(op.ToolControllerIndex())
+		if _, isCustom := op.(*CustomOp); !isCustom {
+			path = ApplyFeedRates(path, tc, feedScaleOf(op))
+		}
 		safeZ, clearanceZ := retractHeightsOf(op)
 		results = append(results, OperationResult{
 			Label:      op.Label(),
@@ -58,6 +61,14 @@ func (j *Job) GenerateAll() ([]OperationResult, error) {
 		})
 	}
 	return results, nil
+}
+
+// feedScaleOf reads an operation's feed scale factor (defaulting to 1).
+func feedScaleOf(op Operation) float64 {
+	if f, ok := op.(interface{ FeedFactor() float64 }); ok {
+		return f.FeedFactor()
+	}
+	return 1
 }
 
 // coolantOf reads an operation's coolant mode (operations all carry one via OpBase).

@@ -94,6 +94,9 @@ func (b *OpBase) feedFactor() float64 {
 	return 1
 }
 
+// FeedFactor exposes the operation's effective feed multiplier for centralized feed assignment (#139).
+func (b *OpBase) FeedFactor() float64 { return b.feedFactor() }
+
 // feeds packs the operation's clearance/safe heights and the controller's cutting/plunge feeds
 // (scaled by FeedScale) into the generator's Feeds — the shared feed set every milling op walks at.
 func (b *OpBase) feeds(tc ToolController) gen.Feeds {
