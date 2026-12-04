@@ -25,8 +25,9 @@ func cutBandViolations(cmds []gcode.Command, lo, hi float64) int {
 	return bad
 }
 
-// TestMillFaceRaster checks the default zigzag facing covers the inset region with alternating rows
-// linked at depth (one plunge), respects the tool inset, and that an oversized tool errors.
+// TestMillFaceRaster checks the default zigzag facing covers the full stock including corners
+// (with tool-radius pass extension), handles StepOver < 0.5 and > 0.5, and supports bars narrower
+// than the face mill (#147).
 func TestMillFaceRaster(t *testing.T) {
 	cmds, err := GenerateMillFace(square(20), []float64{0}, testFeeds, MillFaceParams{ToolRadius: 2, StepOver: 0.5})
 	if err != nil {
@@ -35,8 +36,9 @@ func TestMillFaceRaster(t *testing.T) {
 	if countPlunges(cmds) != 1 {
 		t.Errorf("zigzag links its rows at depth → one plunge, got %d", countPlunges(cmds))
 	}
-	if n := cutBandViolations(cmds, 2, 18); n != 0 {
-		t.Errorf("%d cutting moves left the radius-inset band [2,18]", n)
+	// With tool-radius pass extension (2mm), X spans [-2, 22] and Y spans [0, 20].
+	if n := cutBandViolations(cmds, -2, 22); n != 0 {
+		t.Errorf("%d cutting moves left the extended facing envelope [-2,22]", n)
 	}
 	dirs := rowDirections(cmds)
 	sawPlus, sawMinus := false, false
@@ -48,8 +50,20 @@ func TestMillFaceRaster(t *testing.T) {
 		t.Errorf("a zigzag should sweep both directions, got %v", dirs)
 	}
 
-	if _, err := GenerateMillFace(square(3), []float64{0}, testFeeds, MillFaceParams{ToolRadius: 2}); err == nil {
-		t.Error("a tool too large for the region must error")
+	// StepOver = 0.25 (< 0.5) must not drop edge passes, and narrow bars (width < toolDia) succeed.
+	for _, tc := range []struct {
+		name string
+		size float64
+		so   float64
+	}{
+		{"low-stepover", 20, 0.25},
+		{"high-stepover", 20, 0.75},
+		{"narrow-bar", 3, 0.5},
+	} {
+		out, err := GenerateMillFace(square(tc.size), []float64{0}, testFeeds, MillFaceParams{ToolRadius: 2, StepOver: tc.so})
+		if err != nil || countCutMoves(out) == 0 {
+			t.Errorf("%s failed: err=%v cuts=%d", tc.name, err, countCutMoves(out))
+		}
 	}
 }
 
@@ -62,8 +76,8 @@ func TestMillFaceDirectional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("directional facing: %v", err)
 	}
-	if cutBandViolations(cmds, 2, 18) != 0 {
-		t.Error("directional cuts must stay in the inset band [2,18]")
+	if cutBandViolations(cmds, -2, 22) != 0 {
+		t.Error("directional cuts must stay in the extended envelope [-2,22]")
 	}
 	for _, d := range rowDirections(cmds) {
 		if d < 0 {
@@ -112,8 +126,8 @@ func TestMillFaceAngle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("angled facing %g°: %v", angle, err)
 		}
-		if cutBandViolations(cmds, 2, 18) != 0 {
-			t.Errorf("angled (%g°) cuts must stay in the inset band [2,18]", angle)
+		if cutBandViolations(cmds, -3, 23) != 0 {
+			t.Errorf("angled (%g°) cuts must stay in the extended envelope [-3,23]", angle)
 		}
 		if countCutMoves(cmds) < 4 {
 			t.Errorf("angled (%g°) facing should lay several rows, got %d cut moves", angle, countCutMoves(cmds))
@@ -121,8 +135,8 @@ func TestMillFaceAngle(t *testing.T) {
 	}
 }
 
-// TestMillFaceSpiral checks the spiral facing pattern plunges only once per level, keeps every cut
-// within the radius-inset band, and clears more than a single ring.
+// TestMillFaceSpiral checks the spiral facing pattern plunges only once per level, follows the
+// polygon shape, clears corners, and rejects empty boundaries without panicking (#147).
 func TestMillFaceSpiral(t *testing.T) {
 	cmds, err := GenerateMillFace(square(20), []float64{0}, testFeeds, MillFaceParams{ToolRadius: 2, StepOver: 0.5, Spiral: true})
 	if err != nil {
@@ -131,11 +145,14 @@ func TestMillFaceSpiral(t *testing.T) {
 	if countPlunges(cmds) != 1 {
 		t.Errorf("a spiral level should plunge exactly once, got %d", countPlunges(cmds))
 	}
-	if cutBandViolations(cmds, 2, 18) != 0 {
-		t.Error("spiral cuts must stay in the inset band [2,18]")
+	if cutBandViolations(cmds, 0, 20) != 0 {
+		t.Error("spiral cuts must stay within [0,20]")
 	}
 	if countCutMoves(cmds) < 8 {
 		t.Errorf("the spiral should lay down several concentric rings, got %d cut moves", countCutMoves(cmds))
+	}
+	if _, err := GenerateMillFace(nil, []float64{0}, testFeeds, MillFaceParams{ToolRadius: 2, Spiral: true}); err == nil {
+		t.Error("empty spiral boundary must error without panicking")
 	}
 }
 

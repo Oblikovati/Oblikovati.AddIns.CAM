@@ -28,24 +28,26 @@ type MillFaceParams struct {
 	Spiral     bool    // legacy flag: clear with the inward spiral instead of a raster (use Pattern instead)
 }
 
-// GenerateMillFace clears the top of the stock over the boundary at each depth level. The raster
-// patterns ride the region inset by the tool radius at the requested angle; the spiral pattern walks
-// concentric rings inward. Ports the facing strategies (zigzag / bidirectional / directional / spiral)
-// over an arbitrary raster angle.
+// GenerateMillFace clears the top of the stock over the boundary at each depth level. Raster
+// patterns slice the un-inset boundary with a tool-radius pass extension so the cutter enters/exits
+// outside stock and clears all corners cleanly; spiral walks inward offsets of the polygon (#147).
 func GenerateMillFace(boundary geom2d.Polygon, levels []float64, feeds Feeds, p MillFaceParams) ([]gcode.Command, error) {
 	if p.ToolRadius <= 0 {
 		return nil, fmt.Errorf("face milling needs a positive tool radius, got %g", p.ToolRadius)
 	}
+	if p.StepOver > 1.0 {
+		return nil, fmt.Errorf("face milling step-over must be <= 1.0, got %g", p.StepOver)
+	}
+	if len(boundary) < 3 {
+		return nil, fmt.Errorf("face milling boundary needs at least 3 points, got %d", len(boundary))
+	}
 	spacing := stepDistanceFrac(p.StepOver, p.ToolRadius)
 
 	if facingPattern(p) == FacePatternSpiral {
-		minX, minY, maxX, maxY := bounds(boundary)
-		x0, x1 := minX+p.ToolRadius, maxX-p.ToolRadius
-		y0, y1 := minY+p.ToolRadius, maxY-p.ToolRadius
-		if x1 <= x0 || y1 <= y0 {
-			return nil, fmt.Errorf("face milling: tool radius %g too large for the region (%g×%g)", p.ToolRadius, maxX-minX, maxY-minY)
+		rings := faceSpiralFromBoundary(boundary, p.ToolRadius, spacing)
+		if len(rings) == 0 {
+			return nil, fmt.Errorf("face milling: tool radius %g too large for the spiral region", p.ToolRadius)
 		}
-		rings := faceSpiralRings(insetRect(x0, y0, x1, y1), spacing)
 		var cmds []gcode.Command
 		for _, z := range levels {
 			cmds = append(cmds, walkSpiral(rings, z, feeds, true)...)
@@ -53,18 +55,31 @@ func GenerateMillFace(boundary geom2d.Polygon, levels []float64, feeds Feeds, p 
 		return cmds, nil
 	}
 
-	inset, ok := geom2d.Offset(boundary, -p.ToolRadius)
-	if !ok || len(inset) < 3 {
-		return nil, fmt.Errorf("face milling: tool radius %g too large for the region", p.ToolRadius)
-	}
 	oneWay := facingPattern(p) == FacePatternDirectional
 	linked := facingPattern(p) == FacePatternZigzag
-
 	var cmds []gcode.Command
 	for _, z := range levels {
-		cmds = append(cmds, facingRasterLevel(inset, z, feeds, p.ToolRadius, spacing, p.Angle, oneWay, linked)...)
+		cmds = append(cmds, facingRasterLevel(boundary, z, feeds, p.ToolRadius, spacing, p.Angle, oneWay, linked)...)
 	}
 	return cmds, nil
+}
+
+// faceSpiralFromBoundary builds concentric facing rings directly from the polygon boundary (not
+// its AABB), starting at delta = min(0, spacing - toolRadius) so corners are cleared (#147).
+func faceSpiralFromBoundary(boundary geom2d.Polygon, toolRadius, spacing float64) []geom2d.Polygon {
+	startOffset := spacing - toolRadius
+	if startOffset > 0 {
+		startOffset = 0
+	}
+	outer := boundary.EnsureCCW()
+	if startOffset < 0 {
+		off, ok := geom2d.Offset(outer, startOffset)
+		if !ok {
+			return nil
+		}
+		outer = off
+	}
+	return faceSpiralRings(outer, spacing)
 }
 
 // facingPattern resolves the requested facing pattern, honouring the explicit Pattern, then the
@@ -79,40 +94,57 @@ func facingPattern(p MillFaceParams) string {
 	return FacePatternZigzag
 }
 
-// facingCut is one raster pass: a cut from a to b within the region.
+// facingCut is one raster pass: a cut from a to b with its row index.
 type facingCut struct {
+	row  int
 	a, b geom2d.Point2
 }
 
-// facingRasterLevel builds one depth level's raster passes at the requested angle and walks them
-// with the chosen traversal. It slices the inset region along each raster line so the passes follow
-// the region's true extent (no overhang), then orders them by the pattern.
-func facingRasterLevel(inset geom2d.Polygon, z float64, feeds Feeds, toolRadius, spacing, angleDeg float64, oneWay, linked bool) []gcode.Command {
+// facingRasterLevel builds one depth level's raster passes over the raw boundary at the requested
+// angle, extending each pass by toolRadius at both ends for clean entry/exit and full corner
+// clearance (#147).
+func facingRasterLevel(boundary geom2d.Polygon, z float64, feeds Feeds, toolRadius, spacing, angleDeg float64, oneWay, linked bool) []gcode.Command {
 	primary, step := facingAxes(angleDeg)
-	origin := inset[0]
+	origin := boundary.Centroid()
+	minT, maxT := projectBounds(boundary, step, origin)
 	var passes []facingCut
-	for _, t := range facingStepPositions(inset, step, origin, toolRadius, spacing) {
-		for _, seg := range facingSliceSegments(inset, primary, step, origin, t) {
+	for rowIdx, t := range facingStepPositions(boundary, step, origin, toolRadius, spacing) {
+		sliceT := clampFacingSliceT(t, minT, maxT)
+		for _, seg := range facingSliceSegments(boundary, primary, step, origin, sliceT) {
 			passes = append(passes, facingCut{
-				a: rasterPoint(origin, primary, step, seg[0], t),
-				b: rasterPoint(origin, primary, step, seg[1], t),
+				row: rowIdx,
+				a:   rasterPoint(origin, primary, step, seg[0]-toolRadius, t),
+				b:   rasterPoint(origin, primary, step, seg[1]+toolRadius, t),
 			})
 		}
 	}
 	return walkFacingPasses(passes, z, feeds, oneWay, linked)
 }
 
-// walkFacingPasses emits the moves for the ordered raster passes. Zigzag (linked) keeps the tool
-// down and feeds from one row's end to the next; bidirectional lifts and re-plunges between rows but
-// still alternates direction; directional (oneWay) cuts every row in the same direction, lifting and
-// repositioning between rows — its rapid return rides clear air above the part, not over just-cut
-// stock, so it never trips the rapid-over-stock check.
+// clampFacingSliceT clamps a raster line's slicing coordinate slightly inside [minT, maxT] when
+// a pass overhangs outside the boundary edge (StepOver < 0.5), so the pass still spans the edge (#147).
+func clampFacingSliceT(t, minT, maxT float64) float64 {
+	const eps = 1e-4
+	if maxT-minT <= 2*eps {
+		return (minT + maxT) / 2
+	}
+	if t < minT+eps {
+		return minT + eps
+	}
+	if t > maxT-eps {
+		return maxT - eps
+	}
+	return t
+}
+
+// walkFacingPasses emits the moves for the ordered raster passes, alternating direction by row
+// index (not flat segment index) (#147).
 func walkFacingPasses(passes []facingCut, z float64, feeds Feeds, oneWay, linked bool) []gcode.Command {
 	var cmds []gcode.Command
 	plunged := false
-	for i, c := range passes {
+	for _, c := range passes {
 		a, b := c.a, c.b
-		if !oneWay && i%2 == 1 {
+		if !oneWay && c.row%2 == 1 {
 			a, b = b, a // alternate the cut direction on every other row
 		}
 		switch {
@@ -122,7 +154,6 @@ func walkFacingPasses(passes []facingCut, z float64, feeds Feeds, oneWay, linked
 		case linked:
 			cmds = append(cmds, feedMove(a, feeds.Horiz)) // stay down, link to the next row's start
 		default:
-			cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": feeds.ClearanceZ}))
 			cmds = append(cmds, plungeAt(a, z, feeds)...)
 		}
 		cmds = append(cmds, feedMove(b, feeds.Horiz)) // cut the pass
