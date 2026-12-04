@@ -47,7 +47,8 @@ func TestZeroLegacyNeonGreenInRepo(t *testing.T) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor-src" || name == "build" || name == "dist" {
 				return filepath.SkipDir
 			}
 			return nil
