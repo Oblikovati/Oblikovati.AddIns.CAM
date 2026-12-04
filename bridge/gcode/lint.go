@@ -20,22 +20,83 @@ import (
 // hole *without* retracting first yields one warning naming the offending move.
 func LintRapids(path Path) []string {
 	var warnings []string
-	curZ := math.NaN() // current tool Z, unknown until the first Z appears
+	curZ := math.NaN() // current tool Z, unknown until the first motion Z appears
 	clearance := math.Inf(-1)
+	retractToInitial := true // RS-274 default G98
+	incremental := false
+
 	for i, c := range path.Commands {
-		_, hasX := c.Params["X"]
-		_, hasY := c.Params["Y"]
-		z, hasZ := c.Params["Z"]
-		lateral := hasX || hasY
-		if c.Name == "G0" && lateral && !math.IsInf(clearance, -1) && !math.IsNaN(curZ) && curZ < clearance-1e-9 {
-			warnings = append(warnings, fmt.Sprintf("move %d: rapid across X/Y at Z=%g is below the clearance plane Z=%g (rapid through stock)", i, curZ, clearance))
+		switch c.Name {
+		case "G98":
+			retractToInitial = true
+			continue
+		case "G99":
+			retractToInitial = false
+			continue
+		case "G91":
+			incremental = true
+			continue
+		case "G90":
+			incremental = false
+			continue
 		}
-		if c.Name == "G0" && hasZ && !lateral { // a pure-Z retract sets/raises the clearance plane
+		if incremental {
+			continue
+		}
+		warnings = append(warnings, lintCommand(i, c, curZ, clearance)...)
+		clearance, curZ = updateLintZ(c, curZ, clearance, retractToInitial)
+	}
+	return warnings
+}
+
+// lintCommand checks one rapid move for lateral traversal below clearance or diagonal rapid plunge
+// below clearance (#143).
+func lintCommand(i int, c Command, curZ, clearance float64) []string {
+	if c.Name != "G0" && c.Name != "G00" {
+		return nil
+	}
+	_, hasX := c.Params["X"]
+	_, hasY := c.Params["Y"]
+	z, hasZ := c.Params["Z"]
+	if (!hasX && !hasY) || math.IsInf(clearance, -1) {
+		return nil
+	}
+	if !math.IsNaN(curZ) && curZ < clearance-1e-9 {
+		return []string{fmt.Sprintf("move %d: rapid across X/Y at Z=%g is below the clearance plane Z=%g (rapid through stock)", i, curZ, clearance)}
+	}
+	if hasZ && z < clearance-1e-9 {
+		return []string{fmt.Sprintf("move %d: diagonal rapid plunge to Z=%g is below the clearance plane Z=%g (rapid through stock)", i, z, clearance)}
+	}
+	return nil
+}
+
+// updateLintZ advances clearance and curZ for motion and canned-cycle commands, ignoring non-motion
+// Z parameters (such as G10) and tracking post-cycle G98/G99 retract height (#143).
+func updateLintZ(c Command, curZ, clearance float64, retractToInitial bool) (float64, float64) {
+	z, hasZ := c.Params["Z"]
+	_, hasX := c.Params["X"]
+	_, hasY := c.Params["Y"]
+	switch c.Name {
+	case "G0", "G00":
+		if hasZ && !hasX && !hasY {
 			clearance = math.Max(clearance, z)
 		}
 		if hasZ {
 			curZ = z
 		}
+	case "G1", "G01", "G2", "G02", "G3", "G03":
+		if hasZ {
+			curZ = z
+		}
+	case "G81", "G82", "G83", "G73", "G84", "G74", "G85":
+		rPlane, hasR := c.Params["R"]
+		if !hasR {
+			break
+		}
+		if retractToInitial && !math.IsNaN(curZ) && curZ >= rPlane {
+			return clearance, curZ
+		}
+		curZ = rPlane
 	}
-	return warnings
+	return clearance, curZ
 }

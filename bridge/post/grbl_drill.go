@@ -4,18 +4,16 @@ package post
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"oblikovati.org/cam/bridge/gcode"
 )
 
-// drillTranslate expands a canned drilling cycle (G81/G82/G83) into the explicit G0/G1
-// moves GRBL understands, since GRBL has no canned cycles. It follows the NIST-RS274 motion:
-// position over
-// the hole at the R plane, plunge at feed, retract; for G83 peck in Q increments with a
-// small rapid back to just above the previous depth between pecks. All emitted lines carry
-// the running line number.
+// drillTranslate expands a canned drilling/boring cycle (G81/G82/G83/G73/G85) into explicit
+// G0/G1 moves GRBL understands, honoring modal XY fallback, G98/G99 retract height, L repeat,
+// and updating tracked tool position after expansion (#142).
 func (r *grblRenderer) drillTranslate(tokens []string, c gcode.Command) string {
 	var b strings.Builder
 	if r.opts.OutputComments && len(tokens) > 0 {
@@ -25,7 +23,8 @@ func (r *grblRenderer) drillTranslate(tokens []string, c gcode.Command) string {
 		b.WriteString(r.lineNumber() + formatOutstring(commented) + "\n")
 	}
 
-	x, y, z, rPlane := c.Params["X"], c.Params["Y"], c.Params["Z"], c.Params["R"]
+	x, y := coordOr(c, "X", r.curX), coordOr(c, "Y", r.curY)
+	z, rPlane := c.Params["Z"], c.Params["R"]
 	if rPlane < z {
 		b.WriteString(r.lineNumber() + "(drill cycle error: R less than Z )\n")
 		return b.String()
@@ -33,7 +32,18 @@ func (r *grblRenderer) drillTranslate(tokens []string, c gcode.Command) string {
 
 	clearZ := r.clearanceZ(rPlane)
 	feed := r.drillFeed(c.Params["F"])
+	repeats := cycleRepeatCount(c)
 
+	for rep := 0; rep < repeats; rep++ {
+		r.positionOverHole(&b, x, y, rPlane)
+		r.emitDrillBody(&b, c, z, rPlane, clearZ, feed)
+		r.curX, r.curY, r.curZ = x, y, clearZ
+	}
+	return b.String()
+}
+
+// positionOverHole lifts to R if below, rapids to XY, and drops to R if above.
+func (r *grblRenderer) positionOverHole(b *strings.Builder, x, y, rPlane float64) {
 	if r.curZ < rPlane {
 		b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(rPlane)) + "\n")
 	}
@@ -41,26 +51,41 @@ func (r *grblRenderer) drillTranslate(tokens []string, c gcode.Command) string {
 	if r.curZ > rPlane {
 		b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(rPlane)) + "\n")
 	}
+}
 
+// emitDrillBody emits the plunge, dwell/peck, and retract moves for G81/G82/G83/G73/G85.
+func (r *grblRenderer) emitDrillBody(b *strings.Builder, c gcode.Command, z, rPlane, clearZ float64, feed string) {
 	switch c.Name {
 	case "G81", "G82":
 		b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(z)) + feed)
-		if c.Name == "G82" {
+		if c.Name == "G82" && c.Params["P"] > 0 {
 			b.WriteString(r.lineNumber() + "G4 P" + strconv.FormatFloat(c.Params["P"], 'g', -1, 64) + "\n")
 		}
 		b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(clearZ)) + "\n")
+	case "G85":
+		b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(z)) + feed)
+		b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(rPlane)) + feed)
+		if clearZ > rPlane {
+			b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(clearZ)) + "\n")
+		}
 	case "G83":
-		r.peck(&b, z, rPlane, clearZ, c.Params["Q"], feed)
+		r.peck(b, z, rPlane, clearZ, c.Params["Q"], feed, false)
+	case "G73":
+		r.peck(b, z, rPlane, clearZ, c.Params["Q"], feed, true)
 	}
-	return b.String()
 }
 
-// tapTranslate expands a tapping canned cycle (G84 right-hand / G74 left-hand) into the
-// explicit moves a controller without rigid tapping understands: position over the hole at the
-// R plane, feed down to depth at the synchronised feed, then feed back out at the same feed.
-// This is the motion a tension-compression (self-reversing) tapping head needs; the spindle
-// direction reversal is the head's job, so a comment flags the soft tap. GRBL has no canned
-// cycles, so this is the only way the operation survives to the controller.
+// cycleRepeatCount returns the canned cycle L repeat count, defaulting to 1.
+func cycleRepeatCount(c gcode.Command) int {
+	if n := int(math.Round(c.Params["L"])); n > 1 {
+		return n
+	}
+	return 1
+}
+
+// tapTranslate expands a tapping canned cycle (G84 right-hand / G74 left-hand) into explicit
+// moves, reconstructing per-minute feed = pitch × rpm, honoring dwell P, G98/G99, and updating
+// tracked position (#142).
 func (r *grblRenderer) tapTranslate(tokens []string, c gcode.Command) string {
 	var b strings.Builder
 	if r.opts.OutputComments && len(tokens) > 0 {
@@ -77,45 +102,51 @@ func (r *grblRenderer) tapTranslate(tokens []string, c gcode.Command) string {
 		b.WriteString(r.lineNumber() + "(soft tap " + hand + ": feed in/out, spindle reverse by tapping head )\n")
 	}
 
-	x, y, z, rPlane := c.Params["X"], c.Params["Y"], c.Params["Z"], c.Params["R"]
+	x, y := coordOr(c, "X", r.curX), coordOr(c, "Y", r.curY)
+	z, rPlane := c.Params["Z"], c.Params["R"]
 	if rPlane < z {
 		b.WriteString(r.lineNumber() + "(tap cycle error: R less than Z )\n")
 		return b.String()
 	}
-	// The cycle carries F as the per-revolution feed (the thread pitch) under the feed-per-rev mode
-	// the op set. GRBL has no feed-per-rev, so reconstruct the per-minute feed = pitch × spindle rpm
-	// for the explicit moves.
+	clearZ := r.clearanceZ(rPlane)
 	feed := r.drillFeed(c.Params["F"] * c.Params["S"])
-	if r.curZ < rPlane {
-		b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(rPlane)) + "\n")
+	for rep := 0; rep < cycleRepeatCount(c); rep++ {
+		r.positionOverHole(&b, x, y, rPlane)
+		b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(z)) + feed)
+		if c.Params["P"] > 0 {
+			b.WriteString(r.lineNumber() + "G4 P" + strconv.FormatFloat(c.Params["P"], 'g', -1, 64) + "\n")
+		}
+		b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(rPlane)) + feed)
+		if clearZ > rPlane {
+			b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(clearZ)) + "\n")
+		}
+		r.curX, r.curY, r.curZ = x, y, clearZ
 	}
-	b.WriteString(r.lineNumber() + "G0 X" + r.fixed(r.toUnit(x)) + " Y" + r.fixed(r.toUnit(y)) + "\n")
-	if r.curZ > rPlane {
-		b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(rPlane)) + "\n")
-	}
-	b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(z)) + feed)
-	b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(rPlane)) + feed)
 	return b.String()
 }
 
-// peck emits the G83 peck-drilling moves: descend in Q-step increments, retracting to the
-// clearance plane after each peck and rapiding back to just above the last depth, until the
-// final depth is reached (each retract clears by 5% of the step). A zero step emits nothing
-// (an infinite-loop guard).
-func (r *grblRenderer) peck(b *strings.Builder, z, rPlane, clearZ, step float64, feed string) {
-	if step == 0 {
+// peck emits G83 (full retract to R between pecks) or G73 (short chip-break retract) peck moves,
+// retracting to clearZ only after final depth. Guards step <= 0 to prevent infinite loops (#142).
+func (r *grblRenderer) peck(b *strings.Builder, z, rPlane, clearZ, step float64, feed string, chipBreak bool) {
+	if step <= 0 {
 		return
 	}
 	aBit := step * 0.05
 	lastStopZ := rPlane
+	first := true
 	for {
-		if lastStopZ != clearZ {
+		if !first {
 			b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(lastStopZ+aBit)) + "\n")
 		}
+		first = false
 		nextStopZ := lastStopZ - step
 		if nextStopZ > z {
 			b.WriteString(r.lineNumber() + "G1 Z" + r.fixed(r.toUnit(nextStopZ)) + feed)
-			b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(clearZ)) + "\n")
+			retract := rPlane
+			if chipBreak {
+				retract = math.Min(rPlane, nextStopZ+math.Max(aBit, 0.5))
+			}
+			b.WriteString(r.lineNumber() + "G0 Z" + r.fixed(r.toUnit(retract)) + "\n")
 			lastStopZ = nextStopZ
 			continue
 		}

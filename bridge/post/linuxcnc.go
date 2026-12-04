@@ -4,6 +4,7 @@ package post
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -45,6 +46,7 @@ func defaultLinuxCNCOptions() LinuxCNCOptions {
 func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 	o := defaultLinuxCNCOptions()
 	workOffset := "G54"
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case strings.HasPrefix(tok, "--work-offset="):
@@ -66,6 +68,7 @@ func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				o.Precision = p
+				precisionSet = true
 			}
 		case strings.HasPrefix(tok, "--preamble="):
 			o.Preamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--preamble="), `\n`, "\n")
@@ -73,11 +76,15 @@ func parseLinuxCNCArgs(argstring string) LinuxCNCOptions {
 			o.Postamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--postamble="), `\n`, "\n")
 		}
 	}
-	if o.Inches {
+	if o.Inches && !precisionSet {
 		o.Precision = 4
 	}
-	if workOffset != "G54" { // swap the WCS into the preamble/postamble; default G54 is left as-is
-		o.Preamble = strings.ReplaceAll(o.Preamble, "G54", workOffset)
+	if workOffset != "G54" { // swap the WCS into the preamble/postamble; append if custom preamble lacks G54
+		if strings.Contains(o.Preamble, "G54") {
+			o.Preamble = strings.ReplaceAll(o.Preamble, "G54", workOffset)
+		} else {
+			o.Preamble = strings.TrimRight(o.Preamble, "\n") + "\n" + workOffset + "\n"
+		}
 		o.Postamble = strings.ReplaceAll(o.Postamble, "G54", workOffset)
 	}
 	return o
@@ -142,13 +149,14 @@ func (r *lncRenderer) writeHeaderAndPreamble(b *strings.Builder) {
 // writeOperation emits one operation's comment framing and its parsed path.
 func (r *lncRenderer) writeOperation(b *strings.Builder, obj Object) {
 	_, _, speed := r.opts.unit()
+	label := sanitizeComment(obj.Label)
 	if r.opts.OutputComments {
-		b.WriteString(r.lineNumber() + "(begin operation: " + obj.Label + ")\n")
+		b.WriteString(r.lineNumber() + "(begin operation: " + label + ")\n")
 		b.WriteString(r.lineNumber() + "(machine units: " + speed + ")\n")
 	}
 	b.WriteString(r.parsePath(obj.Path))
 	if r.opts.OutputComments {
-		b.WriteString(r.lineNumber() + "(finish operation: " + obj.Label + ")\n")
+		b.WriteString(r.lineNumber() + "(finish operation: " + label + ")\n")
 	}
 }
 
@@ -163,46 +171,111 @@ func (r *lncRenderer) writePostamble(b *strings.Builder) {
 	}
 }
 
-// lncParams is the LinuxCNC address output order (no K — linuxcnc rejects K on the XY plane).
-var lncParams = []string{"X", "Y", "Z", "A", "B", "C", "I", "J", "F", "S", "T", "Q", "R", "L", "H", "D", "P"}
+// lncParams is the LinuxCNC address output order (K is emitted only on G33.1 or non-G17 arcs).
+var lncParams = []string{"X", "Y", "Z", "A", "B", "C", "I", "J", "K", "F", "S", "T", "Q", "R", "L", "H", "D", "P"}
 
-// parsePath renders one path's commands. currLocation/lastcommand are per-path state
-// (reset here), seeded with a sentinel first move so the first real move
-// always prints its axes under axis-modal.
+// parsePath renders one path's commands with per-path modal state tracking.
 func (r *lncRenderer) parsePath(path gcode.Path) string {
 	var out strings.Builder
 	lastCommand := ""
-	currLocation := map[string]float64{"X": -1, "Y": -1, "Z": -1, "F": 0}
+	currLocation := map[string]float64{}
 
 	for _, c := range path.Commands {
-		if strings.HasPrefix(c.Name, "(") && !r.opts.OutputComments {
+		if strings.HasPrefix(c.Name, "(") {
+			if !r.opts.OutputComments {
+				continue
+			}
+			c = gcode.NewCommand(sanitizeWrappedComment(c.Name), nil)
+		}
+		if c.Name == "G84" || c.Name == "G74" {
+			r.writeRigidTap(&out, c, currLocation)
+			lastCommand = ""
 			continue
 		}
 		tokens := r.commandTokens(c, lastCommand, currLocation)
-		lastCommand = c.Name
-		for k, v := range c.Params {
-			currLocation[k] = v
-		}
-		r.applyToolChange(&out, c, &tokens)
-		if len(tokens) >= 1 {
-			line := strings.Join(tokens, " ") + " \n"
-			// The line number (already trailing a space) is inserted as the first
-			// token then joins with COMMAND_SPACE, so an enabled line number is followed
-			// by two spaces ("N160  G0 ...").
-			if r.opts.OutputLineNumbers {
-				line = r.lineNumber() + " " + line
-			}
-			out.WriteString(line)
-		}
+		r.updateModalState(c, &lastCommand, currLocation)
+		r.writeCommandWithToolChange(&out, c, tokens)
 	}
 	return out.String()
+}
+
+// updateModalState updates lastCommand and currLocation, resetting modal state across barriers.
+func (r *lncRenderer) updateModalState(c gcode.Command, lastCommand *string, currLocation map[string]float64) {
+	if c.Name == "M6" || c.Name == "M06" || c.Name == "G80" || isWorkOffset(c.Name) {
+		*lastCommand = ""
+		clear(currLocation)
+		return
+	}
+	if isModalCommand(c.Name) {
+		*lastCommand = c.Name
+	} else {
+		*lastCommand = ""
+	}
+	for k, v := range c.Params {
+		if isAxisModalParam(k) {
+			currLocation[k] = v
+		}
+	}
+}
+
+// writeCommandWithToolChange emits a command line, wrapping M6/M06 with M5 before and G43 Hn
+// on its own line after (#141).
+func (r *lncRenderer) writeCommandWithToolChange(out *strings.Builder, c gcode.Command, tokens []string) {
+	isTC := c.Name == "M6" || c.Name == "M06"
+	if isTC {
+		out.WriteString(r.lineNumber() + "M5\n")
+	}
+	if len(tokens) >= 1 {
+		line := strings.Join(tokens, " ") + " \n"
+		if r.opts.OutputLineNumbers {
+			line = r.lineNumber() + " " + line
+		}
+		out.WriteString(line)
+	}
+	if isTC && r.opts.UseTLO {
+		if t, ok := c.Params["T"]; ok {
+			tlo := "G43 H" + strconv.Itoa(int(math.Round(t))) + " \n"
+			if r.opts.OutputLineNumbers {
+				tlo = r.lineNumber() + " " + tlo
+			}
+			out.WriteString(tlo)
+		}
+	}
+}
+
+// writeRigidTap translates G84/G74 into LinuxCNC's G33.1 rigid tapping cycle (LinuxCNC has no
+// G84/G74 canned cycle; G33.1 takes Z depth and K pitch in active length units) (#141/#142).
+func (r *lncRenderer) writeRigidTap(out *strings.Builder, c gcode.Command, currLocation map[string]float64) {
+	x, y := coordOr(c, "X", currLocation["X"]), coordOr(c, "Y", currLocation["Y"])
+	z, rp, pitch := c.Params["Z"], c.Params["R"], c.Params["F"]
+	r.writeLncLine(out, "G0 X"+r.fixed(r.toUnit(x))+" Y"+r.fixed(r.toUnit(y)))
+	r.writeLncLine(out, "G0 Z"+r.fixed(r.toUnit(rp)))
+	r.writeLncLine(out, "G33.1 Z"+r.fixed(r.toUnit(z))+" K"+r.fixed(r.toUnit(pitch)))
+	currLocation["X"], currLocation["Y"], currLocation["Z"] = x, y, rp
+}
+
+// writeLncLine emits a single formatted LinuxCNC command line with optional line number.
+func (r *lncRenderer) writeLncLine(out *strings.Builder, body string) {
+	line := body + " \n"
+	if r.opts.OutputLineNumbers {
+		line = r.lineNumber() + " " + line
+	}
+	out.WriteString(line)
+}
+
+// coordOr returns c.Params[addr] when present, else fallback.
+func coordOr(c gcode.Command, addr string, fallback float64) float64 {
+	if v, ok := c.Params[addr]; ok {
+		return v
+	}
+	return fallback
 }
 
 // commandTokens builds the address tokens for one command (the name, suppressed under
 // modal when repeated, followed by its parameters in lncParams order).
 func (r *lncRenderer) commandTokens(c gcode.Command, lastCommand string, currLocation map[string]float64) []string {
 	tokens := []string{c.Name}
-	if r.opts.Modal && c.Name == lastCommand {
+	if r.opts.Modal && isModalCommand(c.Name) && c.Name == lastCommand {
 		tokens = tokens[:0]
 	}
 	for _, p := range lncParams {
@@ -218,42 +291,41 @@ func (r *lncRenderer) commandTokens(c gcode.Command, lastCommand string, currLoc
 }
 
 // formatParam renders one address=value token, returning emit=false when the value should
-// be suppressed (a feed on a rapid, a non-positive feed, or an axis equal to the previous
-// under axis-modal).
+// be suppressed (a feed on a rapid, a non-positive feed, K on XY arcs, or an unchanged axis
+// under axis-modal). Non-modal I/J/K/Q/R/P/L are never suppressed, and P/L are not length-scaled.
 func (r *lncRenderer) formatParam(name, p string, v float64, currLocation map[string]float64) (string, bool) {
 	switch p {
 	case "F":
-		if name == "G0" || name == "G00" {
+		if name == "G0" || name == "G00" || v <= 0 {
 			return "", false
 		}
-		if v <= 0 {
-			return "", false
+		return "F" + r.fixed(r.toUnit(v)), true
+	case "T", "H", "D", "S", "L":
+		return p + strconv.Itoa(int(math.Round(v))), true
+	case "P":
+		if name == "G10" {
+			return "P" + strconv.Itoa(int(math.Round(v))), true
 		}
-		return "F" + r.fixed(v), true
-	case "T", "H", "D", "S":
-		return p + strconv.Itoa(int(v)), true
+		return "P" + strconv.FormatFloat(v, 'g', -1, 64), true
 	case "A", "B", "C":
+		if !r.opts.OutputDoubles && !isCannedCycle(name) {
+			if prev, ok := currLocation[p]; ok && prev == v {
+				return "", false
+			}
+		}
 		return p + r.fixed(v), true
-	default: // X Y Z I J Q R L (lengths)
-		if !r.opts.OutputDoubles {
+	case "K":
+		if name == "G2" || name == "G02" || name == "G3" || name == "G03" {
+			return "", false // XY-plane G17 arcs reject K on LinuxCNC
+		}
+		return "K" + r.fixed(r.toUnit(v)), true
+	default: // X Y Z I J Q R (lengths)
+		if !r.opts.OutputDoubles && isAxisModalParam(p) && !isCannedCycle(name) {
 			if prev, ok := currLocation[p]; ok && prev == v {
 				return "", false
 			}
 		}
 		return p + r.fixed(r.toUnit(v)), true
-	}
-}
-
-// applyToolChange emits the spindle stop + appends a tool-length-offset block on M6,
-// the M6 handling (M5 line, then G43 Hn appended to the tool-change
-// line when TLO is on).
-func (r *lncRenderer) applyToolChange(out *strings.Builder, c gcode.Command, tokens *[]string) {
-	if c.Name != "M6" {
-		return
-	}
-	out.WriteString(r.lineNumber() + "M5\n")
-	if r.opts.UseTLO {
-		*tokens = append(*tokens, "\nG43 H"+strconv.Itoa(int(c.Params["T"])))
 	}
 }
 

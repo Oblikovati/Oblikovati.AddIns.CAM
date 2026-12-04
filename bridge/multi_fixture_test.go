@@ -30,16 +30,48 @@ func TestMultiFixtureRepeatsProgram(t *testing.T) {
 	}
 }
 
-// TestGroupResultsByTool checks results group by tool number, first-seen order.
+// TestGroupResultsByTool checks results batch only contiguous same-tool runs, preserving machining
+// dependency order (#140).
 func TestGroupResultsByTool(t *testing.T) {
 	results := []OperationResult{
 		{Controller: ToolController{ToolNumber: 1}},
 		{Controller: ToolController{ToolNumber: 1}},
 		{Controller: ToolController{ToolNumber: 2}},
+		{Controller: ToolController{ToolNumber: 1}},
 	}
 	groups := groupResultsByTool(results)
-	if len(groups) != 2 || len(groups[0].results) != 2 || groups[1].suffix != "T2" {
-		t.Errorf("tool grouping = %+v", groups)
+	if len(groups) != 3 || len(groups[0].results) != 2 || groups[1].suffix != "T2" || groups[2].suffix != "T1_2" {
+		t.Errorf("contiguous tool grouping = %+v", groups)
+	}
+}
+
+// TestMultiFixtureSingleProgramNoMidFileEnd verifies non-split multi-fixture output emits one
+// program with a single M2/M30/END PGM footer and inline G55 switch (#140).
+func TestMultiFixtureSingleProgramNoMidFileEnd(t *testing.T) {
+	for _, tc := range []struct {
+		dialect string
+		endTok  string
+		wcsTok  string
+	}{
+		{"linuxcnc", "\nM2\n", "G55"},
+		{"fanuc", "M30\n", "G55"},
+		{"haas", "M30\n", "G55"},
+		{"grbl", "\nM2\n", "G55"},
+		{"heidenhain", "END PGM", "Q339=+2"},
+	} {
+		e := NewEngine(&recordingHost{}).SetPost(tc.dialect)
+		e.applyPanelEdit("wcs_1", "true")
+		e.applyPanelEdit("wcs_2", "true")
+		res, err := e.RunDrillingJobOnHost(0)
+		if err != nil {
+			t.Fatalf("%s multi-fixture: %v", tc.dialect, err)
+		}
+		if got := strings.Count(res.GCode, tc.endTok); got != 1 {
+			t.Errorf("%s non-split multi-fixture emitted %d %q footers, want 1:\n%s", tc.dialect, got, tc.endTok, res.GCode)
+		}
+		if !strings.Contains(res.GCode, tc.wcsTok) {
+			t.Errorf("%s multi-fixture missing %q:\n%s", tc.dialect, tc.wcsTok, res.GCode)
+		}
 	}
 }
 

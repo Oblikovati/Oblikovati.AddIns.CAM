@@ -78,6 +78,40 @@ func TestProbeSetsWorkOffset(t *testing.T) {
 	}
 }
 
+// TestProbeStylusCompAndXYBackoff verifies M5 spindle stop, ProbeRadius compensation on X/Y G10,
+// and horizontal XY backoff before vertical Z retract (#144).
+func TestProbeStylusCompAndXYBackoff(t *testing.T) {
+	pts := []ProbePoint{
+		{Approach: gcode.Vector3{X: -5, Y: 5, Z: -2}, Target: gcode.Vector3{X: 3, Y: 5, Z: -2}, SetAxis: "X"},
+	}
+	cmds, err := GenerateProbe(pts, ProbeParams{ClearanceZ: 15, ProbeFeed: 50, WorkOffset: 1, ProbeRadius: 1.5})
+	if err != nil {
+		t.Fatalf("GenerateProbe: %v", err)
+	}
+	if cmds[0].Name != "M5" {
+		t.Errorf("probe must start with M5, got %q", cmds[0].Name)
+	}
+	// Expect G38.2 -> G10 L20 P1 X-1.5 -> G0 X-5 Y5 (backoff) -> G0 Z15 (retract).
+	g10Idx, backoffIdx, retractIdx := -1, -1, -1
+	for i, c := range cmds {
+		if c.Name == "G10" {
+			g10Idx = i
+			if c.Params["X"] != -1.5 {
+				t.Errorf("expected stylus-compensated X=-1.5, got %+v", c.Params)
+			}
+		}
+		if g10Idx > 0 && i > g10Idx && c.Name == "G0" && c.Params["X"] == -5 && c.Params["Y"] == 5 {
+			backoffIdx = i
+		}
+		if g10Idx > 0 && i > g10Idx && c.Name == "G0" && c.Params["Z"] == 15 {
+			retractIdx = i
+		}
+	}
+	if backoffIdx < 0 || retractIdx < 0 || backoffIdx > retractIdx {
+		t.Errorf("must back off in XY before retracting Z: backoff=%d retract=%d cmds=%+v", backoffIdx, retractIdx, cmds)
+	}
+}
+
 // TestProbeNoOffsetWhenDisabled checks WorkOffset=0 (or an unset axis) emits no G10.
 func TestProbeNoOffsetWhenDisabled(t *testing.T) {
 	pts := []ProbePoint{{Approach: gcode.Vector3{X: 0, Y: 0, Z: 2}, Target: gcode.Vector3{X: 0, Y: 0, Z: -5}, SetAxis: "Z"}}

@@ -29,11 +29,12 @@ func (e *Engine) saveGCodeAction() (*JobResult, error) {
 	e.mu.Lock()
 	have := e.lastGCode != ""
 	out := strings.TrimSpace(e.outputFile)
+	dialect := e.postName
 	e.mu.Unlock()
 	if !have {
 		return nil, fmt.Errorf("no G-code to save — generate a job first")
 	}
-	args := wire.ShowFileDialogArgs{ID: GCodeDialogID, Save: true, Title: "Save G-code", Filter: "G-code (*.nc)|*.nc"}
+	args := wire.ShowFileDialogArgs{ID: GCodeDialogID, Save: true, Title: "Save G-code", Filter: gcodeFilterForDialect(dialect)}
 	if out != "" { // the Output tab's output file seeds the dialog's starting directory
 		args.InitialDir = filepath.Dir(out)
 	}
@@ -41,6 +42,20 @@ func (e *Engine) saveGCodeAction() (*JobResult, error) {
 		return nil, err
 	}
 	return &JobResult{Summary: "CAM: choose where to save the G-code…"}, nil
+}
+
+// gcodeFilterForDialect returns the save-dialog extension filter for the active post dialect (#140).
+func gcodeFilterForDialect(dialect string) string {
+	switch dialect {
+	case "heidenhain":
+		return "Heidenhain Klartext (*.h)|*.h|All G-code (*.nc)|*.nc"
+	case "linuxcnc":
+		return "LinuxCNC (*.ngc)|*.ngc|G-code (*.nc)|*.nc"
+	case "marlin":
+		return "Marlin G-code (*.gcode)|*.gcode|G-code (*.nc)|*.nc"
+	default:
+		return "G-code (*.nc)|*.nc"
+	}
 }
 
 // handleFileChosen dispatches a file-dialog choice to the matching CAM file action (G-code

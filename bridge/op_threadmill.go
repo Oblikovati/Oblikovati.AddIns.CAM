@@ -50,5 +50,5 @@ func (op *ThreadMillOp) Execute(job *Job) (gcode.Path, error) {
 		}
 		cutting = append(cutting, cmds...)
 	}
-	return op.frame(cutting), nil
+	return ApplyFeedRates(op.frame(cutting), tc, op.feedFactor()), nil
 }

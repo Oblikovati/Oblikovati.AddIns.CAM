@@ -20,15 +20,17 @@ type ProbePoint struct {
 
 // ProbeParams configure a probing cycle.
 type ProbeParams struct {
-	ClearanceZ float64 // mm — rapid/retract plane above the part
-	ProbeFeed  float64 // mm/min — slow feed for the probe moves
-	WorkOffset int     // work coordinate system to set (1=G54 … 6=G59); 0 disables the G10 set
+	ClearanceZ  float64 // mm — rapid/retract plane above the part
+	ProbeFeed   float64 // mm/min — slow feed for the probe moves
+	WorkOffset  int     // work coordinate system to set (1=G54 … 6=G59); 0 disables the G10 set
+	ProbeRadius float64 // mm — stylus ball radius for X/Y edge compensation (0 = uncompensated)
 }
 
-// GenerateProbe emits a touch-probing cycle: for each point, rapid to the clearance plane, over
-// the approach XY, down to the approach Z, then G38.2 (probe toward, error on no contact) at the
-// probe feed, and retract. The trip coordinate is reported by the controller; this generates the
-// motion. A point whose target equals its approach is skipped (no probe direction).
+// GenerateProbe emits a touch-probing cycle: stop spindle (M5), then for each point rapid to
+// clearance, position over Approach, drop to Approach.Z, probe toward Target (G38.2), optionally
+// set the work offset (compensated by ProbeRadius on X/Y edges), back off horizontally to
+// Approach before retracting Z (so a deflected stylus is never dragged up the wall), and retract
+// to clearance (#144).
 func GenerateProbe(points []ProbePoint, p ProbeParams) ([]gcode.Command, error) {
 	if p.ProbeFeed <= 0 {
 		return nil, fmt.Errorf("probing needs a positive probe feed, got %g", p.ProbeFeed)
@@ -36,7 +38,7 @@ func GenerateProbe(points []ProbePoint, p ProbeParams) ([]gcode.Command, error) 
 	if len(points) == 0 {
 		return nil, fmt.Errorf("probing needs at least one probe point")
 	}
-	var cmds []gcode.Command
+	cmds := []gcode.Command{gcode.NewCommand("M5", nil)}
 	for i, pt := range points {
 		probe, ok := probeMove(pt, p.ProbeFeed)
 		if !ok {
@@ -48,21 +50,46 @@ func GenerateProbe(points []ProbePoint, p ProbeParams) ([]gcode.Command, error) 
 			gcode.NewCommand("G0", map[string]float64{"Z": pt.Approach.Z}),
 			probe,
 		)
-		if set, ok := workOffsetSet(pt, p.WorkOffset); ok {
-			cmds = append(cmds, set) // zero the touched axis of the work offset at the trip point
+		if set, ok := workOffsetSet(pt, p.WorkOffset, p.ProbeRadius); ok {
+			cmds = append(cmds, set)
+		}
+		if isHorizontalProbe(pt) {
+			cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"X": pt.Approach.X, "Y": pt.Approach.Y}))
 		}
 		cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": p.ClearanceZ}))
 	}
 	return cmds, nil
 }
 
-// workOffsetSet builds the G10 L20 command that zeroes the point's SetAxis in the given work
-// coordinate system, or ok=false when the point sets no axis / the offset is disabled.
-func workOffsetSet(pt ProbePoint, offset int) (gcode.Command, bool) {
+// isHorizontalProbe reports whether a probe moves in X or Y (requiring XY backoff before Z retract).
+func isHorizontalProbe(pt ProbePoint) bool {
+	return !isClose(pt.Target.X-pt.Approach.X, 0) || !isClose(pt.Target.Y-pt.Approach.Y, 0)
+}
+
+// workOffsetSet builds the G10 L20 command that sets the point's SetAxis in the given work
+// coordinate system, compensating for stylus ball radius on X/Y edge touches (#144).
+func workOffsetSet(pt ProbePoint, offset int, probeRadius float64) (gcode.Command, bool) {
 	if pt.SetAxis == "" || offset <= 0 {
 		return gcode.Command{}, false
 	}
-	return gcode.NewCommand("G10", map[string]float64{"L": 20, "P": float64(offset), pt.SetAxis: 0}), true
+	val := 0.0
+	if probeRadius > 0 {
+		switch pt.SetAxis {
+		case "X":
+			if pt.Target.X > pt.Approach.X {
+				val = -probeRadius
+			} else if pt.Target.X < pt.Approach.X {
+				val = probeRadius
+			}
+		case "Y":
+			if pt.Target.Y > pt.Approach.Y {
+				val = -probeRadius
+			} else if pt.Target.Y < pt.Approach.Y {
+				val = probeRadius
+			}
+		}
+	}
+	return gcode.NewCommand("G10", map[string]float64{"L": 20, "P": float64(offset), pt.SetAxis: val}), true
 }
 
 // probeMove builds the G38.2 straight-probe command toward the target, addressing only the axes

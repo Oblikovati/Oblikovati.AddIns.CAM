@@ -22,6 +22,7 @@ type GRBLOptions struct {
 	Modal            bool
 	TranslateDrill   bool
 	OutputToolChange bool
+	WorkOffset       string
 	Preamble         string
 	Postamble        string
 }
@@ -42,6 +43,7 @@ func defaultGRBLOptions() GRBLOptions {
 // its oracle exercise). Inches forces precision 4.
 func parseGRBLArgs(argstring string) GRBLOptions {
 	o := defaultGRBLOptions()
+	precisionSet := false
 	for _, tok := range shlexSplit(argstring) {
 		switch {
 		case tok == "--no-header":
@@ -58,9 +60,12 @@ func parseGRBLArgs(argstring string) GRBLOptions {
 			o.TranslateDrill = false
 		case tok == "--tool-change":
 			o.OutputToolChange = true
+		case strings.HasPrefix(tok, "--work-offset="):
+			o.WorkOffset = workOffsetOr(strings.TrimPrefix(tok, "--work-offset="))
 		case strings.HasPrefix(tok, "--precision="):
 			if p, err := strconv.Atoi(strings.TrimPrefix(tok, "--precision=")); err == nil {
 				o.Precision = p
+				precisionSet = true
 			}
 		case strings.HasPrefix(tok, "--preamble="):
 			o.Preamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--preamble="), `\n`, "\n")
@@ -68,7 +73,7 @@ func parseGRBLArgs(argstring string) GRBLOptions {
 			o.Postamble = strings.ReplaceAll(strings.TrimPrefix(tok, "--postamble="), `\n`, "\n")
 		}
 	}
-	if o.Inches {
+	if o.Inches && !precisionSet {
 		o.Precision = 4
 	}
 	return o
@@ -137,17 +142,21 @@ func (r *grblRenderer) writeHeaderAndPreamble(b *strings.Builder) {
 	if !strings.Contains(r.opts.Preamble, "G21") && !strings.Contains(r.opts.Preamble, "G20") {
 		b.WriteString(r.lineNumber() + code + "\n")
 	}
+	if r.opts.WorkOffset != "" && r.opts.WorkOffset != "G54" && !strings.Contains(r.opts.Preamble, r.opts.WorkOffset) {
+		b.WriteString(r.lineNumber() + r.opts.WorkOffset + "\n")
+	}
 }
 
 // writeOperation emits one operation's comment framing (capitalised, GRBL style) and its
 // parsed path.
 func (r *grblRenderer) writeOperation(b *strings.Builder, obj Object) {
+	label := sanitizeComment(obj.Label)
 	if r.opts.OutputComments {
-		b.WriteString(r.lineNumber() + "(Begin operation: " + obj.Label + ")\n")
+		b.WriteString(r.lineNumber() + "(Begin operation: " + label + ")\n")
 	}
 	b.WriteString(r.parsePath(obj))
 	if r.opts.OutputComments {
-		b.WriteString(r.lineNumber() + "(Finish operation: " + obj.Label + ")\n")
+		b.WriteString(r.lineNumber() + "(Finish operation: " + label + ")\n")
 	}
 }
 
@@ -173,26 +182,39 @@ func (r *grblRenderer) parsePath(obj Object) string {
 	var out strings.Builder
 	lastCommand := ""
 	if r.opts.OutputComments {
-		out.WriteString(r.lineNumber() + "(Path: " + obj.Label + ")\n")
+		out.WriteString(r.lineNumber() + "(Path: " + sanitizeComment(obj.Label) + ")\n")
 	}
 	for _, c := range obj.Path.Commands {
+		if strings.HasPrefix(c.Name, "(") {
+			if !r.opts.OutputComments {
+				continue
+			}
+			c = gcode.NewCommand(sanitizeWrappedComment(c.Name), nil)
+		}
 		tokens := r.commandTokens(c, lastCommand)
-		lastCommand = c.Name
+		if isModalCommand(c.Name) {
+			lastCommand = c.Name
+		} else {
+			lastCommand = ""
+		}
 		r.trackPosition(c)
 
-		if r.opts.TranslateDrill && (c.Name == "G81" || c.Name == "G82" || c.Name == "G83") {
+		if r.opts.TranslateDrill && (c.Name == "G81" || c.Name == "G82" || c.Name == "G83" || c.Name == "G73" || c.Name == "G85") {
 			out.WriteString(r.drillTranslate(tokens, c))
+			lastCommand = ""
 			continue
 		}
 		if r.opts.TranslateDrill && (c.Name == "G84" || c.Name == "G74") {
 			out.WriteString(r.tapTranslate(tokens, c))
+			lastCommand = ""
 			continue
 		}
 		// When translating cycles, the canned-cycle return-mode/cancel codes and the feed-mode
-		// codes the tapping op sets are not valid GRBL — comment them out, e.g. G80 → "( G80 )".
-		// GRBL has no feed-per-rev mode (G95/G94); tapTranslate instead reconstructs the per-minute
-		// feed from the pitch and rpm.
+		// codes the tapping op sets are not valid GRBL — comment them out (or omit when comments off).
 		if r.opts.TranslateDrill && (c.Name == "G80" || c.Name == "G98" || c.Name == "G99" || c.Name == "G95" || c.Name == "G94") {
+			if !r.opts.OutputComments {
+				continue
+			}
 			tokens = append([]string{"("}, append(tokens, ")")...)
 		}
 		r.applyToolChange(&out, c, &tokens)
@@ -204,10 +226,10 @@ func (r *grblRenderer) parsePath(obj Object) string {
 }
 
 // commandTokens builds the address tokens for one command (name + parameters in
-// grblParams order), suppressing a repeated name under modal.
+// grblParams order), suppressing a repeated modal command name under --modal.
 func (r *grblRenderer) commandTokens(c gcode.Command, lastCommand string) []string {
 	tokens := []string{c.Name}
-	if r.opts.Modal && c.Name == lastCommand {
+	if r.opts.Modal && isModalCommand(c.Name) && c.Name == lastCommand {
 		tokens = tokens[:0]
 	}
 	for _, p := range grblParams {
@@ -221,21 +243,26 @@ func (r *grblRenderer) commandTokens(c gcode.Command, lastCommand string) []stri
 }
 
 // formatParam renders one address token, suppressing a feed on a rapid or a non-positive
-// feed.
+// feed and K on G17 XY-plane arcs.
 func (r *grblRenderer) formatParam(name, p string, v float64) (string, bool) {
 	switch p {
 	case "F":
 		if rapidMoves[name] || v <= 0 {
 			return "", false
 		}
-		return "F" + r.fixed(v), true
+		return "F" + r.fixed(r.toUnit(v)), true
 	case "S", "T":
 		return p + strconv.Itoa(int(v)), true
 	case "L", "P":
 		return p + strconv.FormatFloat(v, 'g', -1, 64), true
 	case "A", "B", "C":
 		return p + r.fixed(v), true
-	default: // X Y Z U V W I J K Q R (lengths)
+	case "K":
+		if name == "G2" || name == "G02" || name == "G3" || name == "G03" {
+			return "", false
+		}
+		return "K" + r.fixed(r.toUnit(v)), true
+	default: // X Y Z U V W I J Q R (lengths)
 		return p + r.fixed(r.toUnit(v)), true
 	}
 }

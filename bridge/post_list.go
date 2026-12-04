@@ -29,6 +29,8 @@ func PostObjects(results []OperationResult) []post.Object {
 		commands := []gcode.Command{estimateComment(res)}
 		if changes[i] {
 			commands = append(commands, toolChangeBlock(res.Controller)...)
+		} else if i > 0 {
+			commands = append(commands, spindleChangeBlock(results[i-1].Controller, res.Controller)...)
 		}
 		if coolantStartsAt(results, changes, i) {
 			commands = append(commands, coolantOn(res.Coolant)...)
@@ -50,7 +52,7 @@ func PostObjects(results []OperationResult) []post.Object {
 // (which turns the coolant off). Within a same-tool, same-coolant run the coolant stays on rather
 // than toggling off and back on between operations.
 func coolantStartsAt(results []OperationResult, changes []bool, i int) bool {
-	return i == 0 || changes[i] || results[i-1].Coolant != results[i].Coolant
+	return i == 0 || changes[i] || results[i-1].PauseAfter || results[i-1].Coolant != results[i].Coolant
 }
 
 // coolantEndsAt reports whether the coolant should be stopped after operation i: the last op, an op
@@ -151,6 +153,26 @@ func coolantOff(mode string) []gcode.Command {
 		return []gcode.Command{gcode.NewCommand("M9", nil)}
 	}
 	return nil
+}
+
+// spindleChangeBlock emits updated M3/M4/M5 + S commands when consecutive operations share the
+// same tool number but change SpindleDir or SpindleSpeed (#143).
+func spindleChangeBlock(prev, cur ToolController) []gcode.Command {
+	if prev.SpindleDir == cur.SpindleDir && prev.SpindleSpeed == cur.SpindleSpeed {
+		return nil
+	}
+	spindle := cur.spindleM3M4()
+	if spindle == "" {
+		if prev.spindleM3M4() != "" {
+			return []gcode.Command{gcode.NewCommand("M5", nil)}
+		}
+		return nil
+	}
+	cmds := []gcode.Command{gcode.NewCommand(spindle, map[string]float64{"S": cur.SpindleSpeed})}
+	if cur.SpinUpSecs > 0 {
+		cmds = append(cmds, gcode.NewCommand("G4", map[string]float64{"P": cur.SpinUpSecs}))
+	}
+	return cmds
 }
 
 // toolChangeBlock builds the leading M6/spindle commands for a controller: the tool select

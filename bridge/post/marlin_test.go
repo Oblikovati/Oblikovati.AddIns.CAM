@@ -48,10 +48,10 @@ func TestMarlinMotionAndComments(t *testing.T) {
 }
 
 // TestMarlinTranslatesDrill checks a canned drill cycle expands to explicit moves (Marlin has no
-// canned cycles).
+// canned cycles), lifting to R before moving in XY when below R (#142).
 func TestMarlinTranslatesDrill(t *testing.T) {
 	out := ExportMarlin(marlinObject("op", "G81 X10 Y10 Z-3 R2 F50"), "--no-comments")
-	want := "G0 X10.000 Y10.000\nG0 Z2.000\nG1 Z-3.000 F50.000\nG0 Z2.000\n"
+	want := "G0 Z2.000\nG0 X10.000 Y10.000\nG1 Z-3.000 F50.000\nG0 Z2.000\n"
 	if !strings.Contains(out, want) {
 		t.Errorf("drill cycle not translated:\n got %q\nwant it to contain %q", out, want)
 	}

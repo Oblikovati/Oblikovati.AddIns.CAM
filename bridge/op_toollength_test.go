@@ -22,8 +22,8 @@ func TestToolLengthProbeOpExecute(t *testing.T) {
 			probes++
 		case "G10":
 			sets++
-			if c.Params["L"] != 1 || c.Params["P"] != 2 {
-				t.Errorf("expected a G10 L1 P2 tool-length set, got %+v", c.Params)
+			if c.Params["L"] != 10 || c.Params["P"] != 2 {
+				t.Errorf("expected a G10 L10 P2 tool-length set, got %+v", c.Params)
 			}
 		case "G1":
 			t.Errorf("a tool-length probe should cut nothing, found a G1: %+v", c.Params)
