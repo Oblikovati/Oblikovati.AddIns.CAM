@@ -51,3 +51,31 @@ func TestLintRapidsIgnoresInitialPositioning(t *testing.T) {
 		t.Errorf("initial positioning should not be flagged, got %v", w)
 	}
 }
+
+// TestLintRapidsMultiHoleCannedCycleNoFalsePositive verifies G98 canned drilling/tapping cycles
+// retract to initial Z and do not falsely flag subsequent hole positioning moves (#143).
+func TestLintRapidsMultiHoleCannedCycleNoFalsePositive(t *testing.T) {
+	p := Path{Commands: []Command{
+		NewCommand("G0", map[string]float64{"Z": 15}),
+		NewCommand("G98", nil),
+		NewCommand("G0", map[string]float64{"X": 10, "Y": 10}),
+		NewCommand("G81", map[string]float64{"X": 10, "Y": 10, "Z": -10, "R": 2, "F": 100}),
+		NewCommand("G0", map[string]float64{"X": 30, "Y": 10}),
+		NewCommand("G81", map[string]float64{"X": 30, "Y": 10, "Z": -10, "R": 2, "F": 100}),
+		NewCommand("G80", nil),
+	}}
+	if w := LintRapids(p); len(w) != 0 {
+		t.Errorf("multi-hole G98 drilling should have 0 warnings, got %v", w)
+	}
+}
+
+// TestLintRapidsFlagsG00AndDiagonalPlunge verifies G00 and 3D diagonal rapid plunges are caught (#143).
+func TestLintRapidsFlagsG00AndDiagonalPlunge(t *testing.T) {
+	p := Path{Commands: []Command{
+		NewCommand("G00", map[string]float64{"Z": 15}),
+		NewCommand("G00", map[string]float64{"X": 20, "Y": 20, "Z": -5}),
+	}}
+	if w := LintRapids(p); len(w) != 1 {
+		t.Errorf("expected 1 diagonal rapid plunge warning, got %d: %v", len(w), w)
+	}
+}
