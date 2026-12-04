@@ -9,9 +9,9 @@ import (
 	"oblikovati.org/api/wire"
 )
 
-// TestJobEditWindowHasSixTabs checks the Job Edit window mirrors FreeCAD's tabbed editor:
-// Setup / General / Output / Tools / Workplan / Advanced.
-func TestJobEditWindowHasSixTabs(t *testing.T) {
+// TestJobEditWindowRendersUnifiedInspector checks ShowJobEditWindow renders into the single Right
+// Dock CAM Inspector with breadcrumbs, collapsible accordions, explicit units, and pinned footer.
+func TestJobEditWindowRendersUnifiedInspector(t *testing.T) {
 	h := &recordingHost{}
 	e := NewEngine(h)
 	e.lastJob = &Job{Operations: []Operation{&ProfileOp{OpBase: OpBase{OpLabel: "P", IsActive: true}}}}
@@ -20,25 +20,27 @@ func TestJobEditWindowHasSixTabs(t *testing.T) {
 		t.Fatalf("ShowJobEditWindow: %v", err)
 	}
 	if len(h.dockWindows) == 0 {
-		t.Fatal("Job Edit window not set")
+		t.Fatal("CAM Inspector window not set")
 	}
 	win := h.dockWindows[len(h.dockWindows)-1]
-	if win.ID != JobEditWindowID || win.Title != "Job Edit" {
-		t.Errorf("window id/title = %q/%q", win.ID, win.Title)
+	if win.ID != CAMPanelID || win.Title != InspectorTitle || win.Dock != types.DockRight {
+		t.Errorf("window id/title/dock = %q/%q/%v", win.ID, win.Title, win.Dock)
 	}
-	tabsNode, found := findControl(win.Controls, func(c wire.PanelControlSpec) bool {
-		return c.Kind == types.PanelTabs
-	})
-	if !found {
-		t.Fatal("no tabs container")
+	if win.Placement == nil || win.Placement.PreferredWidth != InspectorPreferredWidth || win.Placement.Startup != types.StartupWithEnvironment {
+		t.Errorf("inspector placement = %+v", win.Placement)
 	}
-	want := []string{"Setup", "General", "Output", "Tools", "Workplan", "Advanced"}
-	if len(tabsNode.Children) != len(want) {
-		t.Fatalf("tabs = %d, want %d", len(tabsNode.Children), len(want))
+	if len(win.Breadcrumbs) != 1 || win.Breadcrumbs[0].ID != "job" {
+		t.Errorf("job breadcrumbs = %+v, want [{job Job}]", win.Breadcrumbs)
 	}
-	for i, title := range want {
-		if tabsNode.Children[i].Title != title {
-			t.Errorf("tab %d = %q, want %q", i, tabsNode.Children[i].Title, title)
+	if win.Footer == nil || win.Footer.PrimaryCommandID != RegenerateCommandID || win.Footer.SecondaryCommandID != SaveGCodeCommandID {
+		t.Errorf("job footer = %+v", win.Footer)
+	}
+	wantAccordions := []string{"Setup & Stock", "Tools & Feeds", "Output & Work Coordinate Systems", "Workplan Summary"}
+	for _, title := range wantAccordions {
+		if _, ok := findControl(win.Controls, func(c wire.PanelControlSpec) bool {
+			return c.Kind == types.PanelAccordion && c.Title == title
+		}); !ok {
+			t.Errorf("missing %q PanelAccordion in Job inspector", title)
 		}
 	}
 }

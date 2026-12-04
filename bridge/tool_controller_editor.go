@@ -3,27 +3,31 @@
 package bridge
 
 import (
+	"fmt"
 	"strconv"
 
 	"oblikovati.org/api/client"
-	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 )
 
-// ToolControllerEditID is the stable id of the Tool Controller editor — FreeCAD's
-// DlgToolControllerEdit. It edits a tool controller's label, number, spindle and feeds; edits are
-// stored as an overlay (toolEdits) applied over the derived tool list, so the feeds & speeds
-// derivation and the cutter shape are preserved.
-const ToolControllerEditID = "com.oblikovati.cam.tcedit"
-
-// ShowToolControllerEditor opens (or replaces) the editor for tool controller index, seeding the
-// edit overlay from its current (derived) values the first time it is opened.
+// ShowToolControllerEditor switches the unified Right Dock CAM Inspector to tool controller index.
+//
+//	_, err := eng.ShowToolControllerEditor(0)
 func (e *Engine) ShowToolControllerEditor(index int) (wire.OKResult, error) {
+	e.seedToolControllerEdit(index)
+	e.mu.Lock()
+	e.inspectorMode = InspectorModeToolController
+	e.mu.Unlock()
+	return e.registerInspector(true)
+}
+
+func (e *Engine) seedToolControllerEdit(index int) ToolController {
 	tools := e.jobTools()
 	if index < 0 || index >= len(tools) {
 		index = 0
 	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.editingTool = index
 	if e.toolEdits == nil {
 		e.toolEdits = map[int]ToolController{}
@@ -31,34 +35,57 @@ func (e *Engine) ShowToolControllerEditor(index int) (wire.OKResult, error) {
 	if _, ok := e.toolEdits[index]; !ok {
 		e.toolEdits[index] = tools[index]
 	}
-	tc := e.toolEdits[index]
-	e.mu.Unlock()
-	return e.api.DockableWindows().Set(wire.DockableWindowSpec{
-		ID: ToolControllerEditID, Title: "Tool Controller", Dock: types.DockRight, Visible: true,
-		Controls: toolEditorControls(tc),
-	})
+	return e.toolEdits[index]
 }
 
-// toolEditorControls is the tool-controller form: identity & spindle in one group, feeds & rapids
-// in another, then a Close button.
+func (e *Engine) toolControllerInspectorView() ([]wire.BreadcrumbItem, []wire.PanelControlSpec, *wire.PanelFooterSpec) {
+	e.mu.Lock()
+	idx, parentOp, job := e.editingTool, e.inspectorParentOp, e.lastJob
+	e.mu.Unlock()
+	tc := e.seedToolControllerEdit(idx)
+	e.mu.Lock()
+	idx = e.editingTool
+	e.mu.Unlock()
+
+	crumbs := buildToolBreadcrumbs(job, parentOp, idx, tc)
+	controls := toolEditorControls(tc)
+	footer := &wire.PanelFooterSpec{
+		PrimaryLabel:       "Regenerate Job",
+		PrimaryCommandID:   RegenerateCommandID,
+		SecondaryLabel:     "Done",
+		SecondaryCommandID: ToolEditCloseCommandID,
+	}
+	return crumbs, controls, footer
+}
+
+func buildToolBreadcrumbs(job *Job, parentOp, toolIdx int, tc ToolController) []wire.BreadcrumbItem {
+	crumbs := []wire.BreadcrumbItem{{ID: "job", Label: "Job"}}
+	if job != nil && parentOp >= 0 && parentOp < len(job.Operations) {
+		opLabel := fmt.Sprintf("%d: %s", parentOp+1, job.Operations[parentOp].Label())
+		crumbs = append(crumbs, wire.BreadcrumbItem{ID: fmt.Sprintf("op:%d", parentOp), Label: opLabel})
+	}
+	toolText := fmt.Sprintf("T%d %s", tc.ToolNumber, toolLabel(toolIdx, tc))
+	return append(crumbs, wire.BreadcrumbItem{ID: fmt.Sprintf("tool:%d", toolIdx), Label: toolText})
+}
+
 func toolEditorControls(tc ToolController) []wire.PanelControlSpec {
 	return []wire.PanelControlSpec{
-		camForm("tc_id", "Tool Controller",
+		accordionControl("acc_tc_id", "Tool Controller", false,
 			client.PanelTextBox("tc_label", "Label", tc.Label),
 			client.PanelTextBox("tc_number", "Tool number", strconv.Itoa(tc.ToolNumber)),
-			client.PanelTextBox("tc_spindle", "Spindle speed (rpm)", num(tc.SpindleSpeed)),
-			client.PanelDropdown("tc_dir", "Spindle direction", []string{"Forward", "Reverse", "None"}, spindleDirOrForward(tc.SpindleDir))),
-		camForm("tc_feeds", "Feeds & Rapids",
-			client.PanelTextBox("tc_hfeed", "Horizontal feed (mm/min)", num(tc.HorizFeed)),
-			client.PanelTextBox("tc_vfeed", "Vertical feed (mm/min)", num(tc.VertFeed)),
-			client.PanelTextBox("tc_hrapid", "Horizontal rapid (mm/min)", num(tc.HorizRapid)),
-			client.PanelTextBox("tc_vrapid", "Vertical rapid (mm/min)", num(tc.VertRapid)),
-			client.PanelTextBox("tc_spinup", "Spin-up (s)", num(tc.SpinUpSecs))),
-		client.PanelButton("tc_close", "Close", ToolEditCloseCommandID),
+			valueEditorUnit("tc_spindle", "Spindle speed", num(tc.SpindleSpeed), "rpm"),
+			client.PanelDropdown("tc_dir", "Spindle direction", []string{"Forward", "Reverse", "None"}, spindleDirOrForward(tc.SpindleDir)),
+		),
+		accordionControl("acc_tc_feeds", "Feeds & Rapids", false,
+			valueEditorUnit("tc_hfeed", "Horizontal feed", num(tc.HorizFeed), "mm/min"),
+			valueEditorUnit("tc_vfeed", "Vertical feed", num(tc.VertFeed), "mm/min"),
+			valueEditorUnit("tc_hrapid", "Horizontal rapid", num(tc.HorizRapid), "mm/min"),
+			valueEditorUnit("tc_vrapid", "Vertical rapid", num(tc.VertRapid), "mm/min"),
+			valueEditorUnit("tc_spinup", "Spin-up dwell", num(tc.SpinUpSecs), "s"),
+		),
 	}
 }
 
-// spindleDirOrForward defaults an unset spindle direction to Forward (for the dropdown).
 func spindleDirOrForward(dir string) string {
 	if dir == "Reverse" || dir == "None" {
 		return dir
@@ -66,8 +93,6 @@ func spindleDirOrForward(dir string) string {
 	return "Forward"
 }
 
-// applyToolControllerEdit applies one tool-controller field edit to the overlay entry for the
-// currently edited tool. Unknown controls / no active edit are ignored.
 func (e *Engine) applyToolControllerEdit(controlID, value string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -77,10 +102,9 @@ func (e *Engine) applyToolControllerEdit(controlID, value string) {
 	}
 	setToolControllerField(&tc, controlID, value)
 	e.toolEdits[e.editingTool] = tc
+	e.markJobDirtyLocked()
 }
 
-// setToolControllerField writes one edited field onto a tool controller, keeping the current value
-// when the input is empty or malformed.
 func setToolControllerField(tc *ToolController, controlID, value string) {
 	switch controlID {
 	case "tc_label":
@@ -93,6 +117,13 @@ func setToolControllerField(tc *ToolController, controlID, value string) {
 		if value == "Forward" || value == "Reverse" || value == "None" {
 			tc.SpindleDir = value
 		}
+	default:
+		setToolFeedField(tc, controlID, value)
+	}
+}
+
+func setToolFeedField(tc *ToolController, controlID, value string) {
+	switch controlID {
 	case "tc_hfeed":
 		tc.HorizFeed = panelNum(value, tc.HorizFeed)
 	case "tc_vfeed":
@@ -106,26 +137,39 @@ func setToolControllerField(tc *ToolController, controlID, value string) {
 	}
 }
 
-// showToolEditAction opens the tool-controller editor for the tool the tree/Job Edit selected.
 func (e *Engine) showToolEditAction() (*JobResult, error) {
 	e.mu.Lock()
 	idx := e.editingTool
+	if e.inspectorMode == InspectorModeOperation && e.lastJob != nil &&
+		e.editingOp >= 0 && e.editingOp < len(e.lastJob.Operations) {
+		e.inspectorParentOp = e.editingOp
+		idx = e.lastJob.Operations[e.editingOp].ToolControllerIndex()
+		e.editingTool = idx
+	}
 	e.mu.Unlock()
 	if _, err := e.ShowToolControllerEditor(idx); err != nil {
 		return nil, err
 	}
-	return &JobResult{Summary: "CAM: tool controller editor open."}, nil
+	return &JobResult{Summary: "CAM: tool controller open in inspector."}, nil
 }
 
-// closeToolEditAction dismisses the tool-controller editor.
 func (e *Engine) closeToolEditAction() (*JobResult, error) {
-	if _, err := e.api.DockableWindows().SetVisible(ToolControllerEditID, false); err != nil {
+	e.mu.Lock()
+	parentOp := e.inspectorParentOp
+	e.inspectorParentOp = -1
+	if parentOp >= 0 {
+		e.editingOp = parentOp
+		e.inspectorMode = InspectorModeOperation
+	} else {
+		e.inspectorMode = InspectorModeJob
+	}
+	e.mu.Unlock()
+	if _, err := e.registerInspector(true); err != nil {
 		return nil, err
 	}
-	return &JobResult{Summary: "CAM: tool controller editor closed."}, nil
+	return &JobResult{Summary: "CAM: returned from tool controller editor."}, nil
 }
 
-// setEditingTool points the tool-controller editor at index idx (the tree's selection target).
 func (e *Engine) setEditingTool(idx int) {
 	e.mu.Lock()
 	e.editingTool = idx

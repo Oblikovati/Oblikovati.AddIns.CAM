@@ -42,13 +42,16 @@ func TestSimulateActionDrawsPathAndPanel(t *testing.T) {
 	if !ok {
 		t.Fatal("simulator panel not shown")
 	}
-	if win.Title != "CAM Simulator" || win.Dock != types.DockRight {
+	if win.Title != SimulatorTitle || win.Dock != types.DockBottom {
 		t.Errorf("panel id/title/dock = %q/%q/%v", win.ID, win.Title, win.Dock)
+	}
+	if win.Placement == nil || win.Placement.Slot != types.DockBottom || win.Placement.Startup != types.StartupOnDemand {
+		t.Errorf("simulator placement = %+v", win.Placement)
 	}
 }
 
-// TestPlaybackColorsByMoveType checks the travelled toolpath is split into a green cutting overlay
-// and a blue rapid overlay once playback reaches the end.
+// TestPlaybackColorsByMoveType checks the travelled toolpath uses semantic OverlayColorRoles
+// and concrete fallback RGBs (#22C55E Feed, #F43F5E Rapid) once playback reaches the end.
 func TestPlaybackColorsByMoveType(t *testing.T) {
 	h := &recordingHost{}
 	e := NewEngine(h)
@@ -57,13 +60,13 @@ func TestPlaybackColorsByMoveType(t *testing.T) {
 		t.Fatalf("simulateAction: %v", err)
 	}
 	for i := 0; i < len(e.simPath); i++ {
-		_, _ = e.simStepAction() // play to the end so every segment is travelled
+		_, _ = e.simStepAction()
 	}
-	if got := graphicColor(h, SimFeedDoneID); !colorEq(got, []float32{0.1, 0.9, 0.2, 1}) {
-		t.Errorf("travelled cut colour = %v, want green", got)
+	if got := graphicColor(h, SimFeedDoneID); !colorEq(got, feedFallbackColor(1)) {
+		t.Errorf("travelled cut colour = %v, want #22C55E (%v)", got, feedFallbackColor(1))
 	}
-	if got := graphicColor(h, SimRapidDoneID); !colorEq(got, []float32{0.3, 0.55, 0.95, 1}) {
-		t.Errorf("travelled rapid colour = %v, want blue", got)
+	if got := graphicColor(h, SimRapidDoneID); !colorEq(got, rapidFallbackColor(1)) {
+		t.Errorf("travelled rapid colour = %v, want #F43F5E (%v)", got, rapidFallbackColor(1))
 	}
 }
 

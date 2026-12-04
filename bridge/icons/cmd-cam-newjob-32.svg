@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="New CAM Job">
+  <title>New CAM Job</title>
+  <desc>Create CNC Setup with stock bounding box, WCS triad, and tool library.</desc>
+  <g id="layer-body">
+    <polygon points="16,4.5 27.5,10 27.5,21.5 16,27 4.5,21.5 4.5,10" fill="none" class="s-accent-work" stroke="#F59E0B" stroke-width="1.25" stroke-dasharray="3 1.8" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,9.0 23.8,12.9 16,16.8 8.2,12.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="8.2,12.9 16,16.8 16,25.0 8.2,21.1" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="23.8,12.9 16,16.8 16,25.0 23.8,21.1" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M6.5,21.5 V14.5 M6.5,21.5 L12.5,24.5 M6.5,21.5 L11.5,18.8" fill="none" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+  <g id="layer-badge">
+    <circle class="f-icon-cutout" cx="25.0" cy="7.0" r="5.6" fill="#121317"/>
+    <circle class="f-accent-work" cx="25.0" cy="7.0" r="4.4" fill="#F59E0B" stroke="#2E1D05" stroke-width="0.9"/>
+    <path d="M25.0,4.6 V9.4 M22.6,7.0 H27.4" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+</svg>

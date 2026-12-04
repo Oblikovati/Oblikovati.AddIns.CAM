@@ -4,21 +4,33 @@ package bridge
 
 import (
 	"fmt"
+	"strings"
 
 	"oblikovati.org/api/wire"
 )
 
-// ShowBrowserTree declares (or refreshes) the CAM model-browser pane from the current job.
+// ShowBrowserTree declares or refreshes the Left CAM Job BrowserPane from the active job state.
+//
+//	_, err := eng.ShowBrowserTree()
 func (e *Engine) ShowBrowserTree() (wire.OKResult, error) {
+	names := e.bodyNames()
 	e.mu.Lock()
-	job := e.lastJob
+	st := jobTreeState{
+		dirty:        e.jobDirty,
+		stockVisible: e.stockVisible,
+		mode:         e.inspectorMode,
+		editingOp:    e.editingOp,
+		editingTool:  e.editingTool,
+	}
+	nodes := buildJobTreeNodesWithState(e.lastJob, names, st)
 	e.mu.Unlock()
 	return e.api.Browser().SetPane(wire.BrowserPaneSpec{
-		ID: CAMBrowserPaneID, Title: "CAM", Nodes: buildJobTreeNodes(job, e.bodyNames()),
+		ID:    CAMBrowserPaneID,
+		Title: "CAM Job",
+		Nodes: nodes,
 	})
 }
 
-// showBrowserTreeAction opens the CAM Job tree (the Show CAM Tree command).
 func (e *Engine) showBrowserTreeAction() (*JobResult, error) {
 	if _, err := e.ShowBrowserTree(); err != nil {
 		return nil, err
@@ -26,8 +38,6 @@ func (e *Engine) showBrowserTreeAction() (*JobResult, error) {
 	return &JobResult{Summary: "CAM: Job tree open."}, nil
 }
 
-// bodyNames maps a body index to its document name (sized to cover every index), for the Model
-// nodes. Best-effort: a failed query yields no names and the tree falls back to "Body N".
 func (e *Engine) bodyNames() []string {
 	list, err := e.api.Body().List()
 	if err != nil || len(list.Bodies) == 0 {
@@ -46,30 +56,69 @@ func (e *Engine) bodyNames() []string {
 	return names
 }
 
-// handleBrowserNode dispatches a CAM tree interaction: double-click opens an editor, a
-// context-menu choice runs the matching action. Other gestures (select/expand) need no work.
 func (e *Engine) handleBrowserNode(node, gesture, menuItem string) {
 	switch gesture {
+	case "select":
+		e.browserSelectNode(node)
 	case "double":
 		e.browserDoubleClick(node)
+	case "visibility", "toggleVisible":
+		e.browserToggleVisible(node)
 	case "menu":
 		e.browserMenu(node, menuItem)
 	}
 }
 
-// browserDoubleClick opens the operation editor for an op node, or the job panel for the Job node.
-func (e *Engine) browserDoubleClick(node string) {
+func (e *Engine) browserSelectNode(node string) {
 	if idx, ok := opIndexOf(node); ok {
-		e.setEditingOp(idx)
-		e.launchRun(e.showOperationEditorAction)
+		e.selectInspectorOp(idx)
+		e.runAndRefreshTree(e.showOperationEditorAction)
 		return
 	}
-	if node == "job" {
-		e.launchRun(e.showJobEditAction)
+	switch {
+	case node == "job" || node == "stock":
+		e.selectInspectorMode(InspectorModeJob)
+		e.runAndRefreshTree(e.showJobEditAction)
+	case node == "model" || strings.HasPrefix(node, "model:"):
+		e.selectInspectorMode(InspectorModeModel)
+		e.runAndRefreshTree(e.showModelSelectAction)
+	case isToolNode(node):
+		e.selectInspectorTool(toolIndexOf(node))
+		e.runAndRefreshTree(e.showToolEditAction)
 	}
 }
 
-// browserMenu runs the action behind a chosen context-menu item, keyed by the node it was on.
+func (e *Engine) browserDoubleClick(node string) {
+	if node == "tools" {
+		e.launchRun(e.showToolLibraryAction)
+		return
+	}
+	e.browserSelectNode(node)
+}
+
+func (e *Engine) browserToggleVisible(node string) {
+	if node == "stock" {
+		e.launchRun(e.toggleStockVisibleAction)
+		return
+	}
+	if idx, ok := opIndexOf(node); ok {
+		e.setEditingOp(idx)
+		e.runAndRefreshTree(e.toggleOpAction)
+	}
+}
+
+func (e *Engine) toggleStockVisibleAction() (*JobResult, error) {
+	e.mu.Lock()
+	e.stockVisible = !e.stockVisible
+	vis, job := e.stockVisible, e.lastJob
+	e.mu.Unlock()
+	if job != nil {
+		e.syncStockWireframeVisibility(job.Stock, vis)
+	}
+	_, _ = e.ShowBrowserTree()
+	return &JobResult{Summary: fmt.Sprintf("CAM: stock overlay %s.", enabledWord(vis))}, nil
+}
+
 func (e *Engine) browserMenu(node, item string) {
 	if idx, ok := opIndexOf(node); ok {
 		e.opMenuAction(idx, item)
@@ -79,38 +128,26 @@ func (e *Engine) browserMenu(node, item string) {
 	case node == "job":
 		e.jobMenuAction(item)
 	case node == "model" && item == "edit":
-		e.launchRun(e.showModelSelectAction)
+		e.runAndRefreshTree(e.showModelSelectAction)
 	case node == "stock" && item == "edit":
-		e.launchRun(e.showJobEditAction) // Stock is edited on the Job Edit Setup tab
+		e.runAndRefreshTree(e.showJobEditAction)
 	case isToolNode(node):
 		e.toolMenuAction(node, item)
 	}
 }
 
-// toolMenuAction runs a tool node's menu action: edit opens the tool-controller editor on that
-// tool, remove drops the last library tool.
 func (e *Engine) toolMenuAction(node, item string) {
 	switch item {
 	case "edit":
-		e.setEditingTool(toolIndexOf(node))
-		e.launchRun(e.showToolEditAction)
+		e.selectInspectorTool(toolIndexOf(node))
+		e.runAndRefreshTree(e.showToolEditAction)
 	case "remove":
 		e.runAndRefreshTree(e.removeToolAction)
 	}
 }
 
-// toolIndexOf parses a "tool:N" node id (0 when it doesn't match).
-func toolIndexOf(node string) int {
-	var idx int
-	if _, err := fmt.Sscanf(node, "tool:%d", &idx); err == nil {
-		return idx
-	}
-	return 0
-}
-
-// opMenuAction targets operation idx and runs its menu action, refreshing the tree after.
 func (e *Engine) opMenuAction(idx int, item string) {
-	e.setEditingOp(idx)
+	e.selectInspectorOp(idx)
 	actions := map[string]func() (*JobResult, error){
 		"edit": e.showOperationEditorAction, "toggle": e.toggleOpAction,
 		"up": e.moveOpUpAction, "down": e.moveOpDownAction,
@@ -121,11 +158,10 @@ func (e *Engine) opMenuAction(idx int, item string) {
 	}
 }
 
-// jobMenuAction runs the Job node's menu action.
 func (e *Engine) jobMenuAction(item string) {
 	switch item {
 	case "edit":
-		e.launchRun(e.showJobEditAction)
+		e.runAndRefreshTree(e.showJobEditAction)
 	case "regen":
 		e.runAndRefreshTree(e.regenerateAction)
 	case "post":
@@ -135,8 +171,6 @@ func (e *Engine) jobMenuAction(item string) {
 	}
 }
 
-// runAndRefreshTree runs an action on the job goroutine and re-declares the tree afterwards so
-// the browser reflects the change (a deleted/reordered/toggled operation).
 func (e *Engine) runAndRefreshTree(action func() (*JobResult, error)) {
 	e.launchRun(func() (*JobResult, error) {
 		res, err := action()
@@ -145,24 +179,61 @@ func (e *Engine) runAndRefreshTree(action func() (*JobResult, error)) {
 	})
 }
 
-// setEditingOp points the operation editor at index idx (the tree's selection target).
+func (e *Engine) selectInspectorMode(mode InspectorMode) {
+	e.mu.Lock()
+	e.inspectorMode = mode
+	e.inspectorParentOp = -1
+	e.mu.Unlock()
+}
+
+func (e *Engine) selectInspectorOp(idx int) {
+	e.mu.Lock()
+	e.editingOp = idx
+	e.inspectorMode = InspectorModeOperation
+	e.inspectorParentOp = -1
+	e.mu.Unlock()
+}
+
+func (e *Engine) selectInspectorTool(idx int) {
+	e.mu.Lock()
+	e.editingTool = idx
+	e.inspectorMode = InspectorModeToolController
+	e.inspectorParentOp = -1
+	e.mu.Unlock()
+}
+
 func (e *Engine) setEditingOp(idx int) {
 	e.mu.Lock()
 	e.editingOp = idx
 	e.mu.Unlock()
 }
 
-// opIndexOf parses an "op:N" node id.
 func opIndexOf(node string) (int, bool) {
+	if !strings.HasPrefix(node, "op:") {
+		return 0, false
+	}
+	parts := strings.Split(node, ":")
 	var idx int
-	if _, err := fmt.Sscanf(node, "op:%d", &idx); err == nil {
-		return idx, true
+	if len(parts) >= 2 {
+		if _, err := fmt.Sscanf(parts[1], "%d", &idx); err == nil {
+			return idx, true
+		}
 	}
 	return 0, false
 }
 
-// isToolNode reports whether node is a "tool:N" id.
+func toolIndexOf(node string) int {
+	var idx int
+	if _, err := fmt.Sscanf(node, "tool:%d", &idx); err == nil {
+		return idx
+	}
+	return 0
+}
+
 func isToolNode(node string) bool {
+	if !strings.HasPrefix(node, "tool:") {
+		return false
+	}
 	var idx int
 	_, err := fmt.Sscanf(node, "tool:%d", &idx)
 	return err == nil

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Touch Probing (G38.2)">
+  <title>Touch Probing (G38.2)</title>
+  <desc>Probe workpiece origin, bore center, boss center, or tool length.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,13.5 27.2,18.9 16,24.3 4.8,18.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="4.8,18.9 16,24.3 16,29.8 4.8,24.4" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="27.2,18.9 16,24.3 16,29.8 27.2,24.4" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <rect x="13.6" y="3.0" width="4.8" height="5.2" rx="0.8" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="1.1"/>
+    <line x1="16.0" y1="8.2" x2="16.0" y2="15.6" class="s-icon-line-general" stroke="#D2D7E2" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="16.0" cy="17.8" r="2.3" class="f-icon-weld-fill s-icon-body-stroke" fill="#F43F5E" stroke="#181B22" stroke-width="1.0"/>
+    <circle cx="16" cy="17.8" r="5.0" fill="none" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.25" stroke-dasharray="2.2 1.6"/>
+  </g>
+</svg>

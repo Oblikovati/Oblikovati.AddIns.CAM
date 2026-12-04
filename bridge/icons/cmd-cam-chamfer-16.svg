@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Chamfer / Deburr / V-Carve">
+  <title>Chamfer / Deburr / V-Carve</title>
+  <desc>45-degree edge break and V-bit engraving.</desc>
+  <g id="layer-body">
+    <polygon points="2,9 7,9 10,12 10,14.5 2,14.5" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="0.95" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <polygon points="7.5,1.8 12.5,1.8 12.5,6.5 10,10.5 7.5,6.5" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="0.95" stroke-linejoin="round"/>
+    <line x1="7" y1="9" x2="10" y2="12" class="s-accent-selection-bright" stroke="#2DD4BF" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+</svg>

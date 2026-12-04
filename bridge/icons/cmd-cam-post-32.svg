@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Post Process G-Code">
+  <title>Post Process G-Code</title>
+  <desc>Export NC program via LinuxCNC, Fanuc, Haas, Heidenhain, or GRBL post processor.</desc>
+  <g id="layer-body">
+    <rect x="5" y="4" width="17" height="23" rx="2.0" class="f-icon-body-top s-icon-body-stroke" fill="#D2D7E2" stroke="#181B22" stroke-width="1.2"/>
+    <path d="M8.5,9.5 H18.5 M8.5,13.5 H16.5 M8.5,17.5 H18.5 M8.5,21.5 H14.5" class="s-icon-mod-stroke" stroke="#1D1840" stroke-width="1.4" stroke-linecap="round"/>
+  </g>
+  <g id="layer-accent">
+    <rect x="5" y="4" width="17" height="4.0" rx="1.5" class="f-icon-mod-front" fill="#8172FA"/>
+  </g>
+  <g id="layer-badge">
+    <circle class="f-icon-cutout" cx="25.0" cy="25.0" r="5.7" fill="#121317"/>
+    <circle class="f-accent-brand" cx="25.0" cy="25.0" r="4.5" fill="#8172FA" stroke="#1D1840" stroke-width="0.9"/>
+    <path d="M22.9,25.0 H27.0 M25.4,23.2 L27.2,25.0 L25.4,26.8" fill="none" stroke="#FFFFFF" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

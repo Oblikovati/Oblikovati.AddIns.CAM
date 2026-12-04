@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Helical Bore Milling">
+  <title>Helical Bore Milling</title>
+  <desc>Interpolate cylindrical bore with continuous helical ramp.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,13.5 27.2,18.9 16,24.3 4.8,18.9" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="4.8,18.9 16,24.3 16,29.8 4.8,24.4" fill="#9EA6B8" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="27.2,18.9 16,24.3 16,29.8 27.2,24.4" fill="#677084" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <ellipse cx="16" cy="19.2" rx="5.0" ry="2.5" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="1.05"/>
+    <path d="M12.5,15.5 C12.5,17.2 19.5,17.2 19.5,18.8 C19.5,20.4 12.5,20.4 12.5,21.8" fill="none" class="s-accent-work" stroke="#F59E0B" stroke-width="1.55" stroke-linecap="round"/>
+    <rect x="13.8" y="2.8" width="4.4" height="12.0" rx="0.8" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.15"/>
+    <path d="M14.3,6.3 L17.7,9.0 M14.3,10.3 L17.7,13.0" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.05"/>
+  </g>
+</svg>

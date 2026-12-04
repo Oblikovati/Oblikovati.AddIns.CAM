@@ -20,7 +20,7 @@ func TestDressupEditorSection(t *testing.T) {
 		t.Fatal("missing the holding-tabs dress-up section")
 	}
 	tags, _ := findControl(body, func(c wire.PanelControlSpec) bool {
-		return c.Kind == types.PanelGroup && c.Title == "Tags dress-up"
+		return c.Kind == types.PanelAccordion && c.Title == "Tags dress-up"
 	})
 	for _, id := range []string{"dr0_count", "dr0_width", "dr0_height"} {
 		if _, ok := findControl(tags.Children, func(c wire.PanelControlSpec) bool { return c.ID == id }); !ok {

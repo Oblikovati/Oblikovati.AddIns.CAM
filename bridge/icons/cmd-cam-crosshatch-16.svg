@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="3D Crosshatch Finishing">
+  <title>3D Crosshatch Finishing</title>
+  <desc>Orthogonal dual-pass surface finishing.</desc>
+  <g id="layer-body">
+    <rect x="2" y="2" width="12" height="12" rx="1.4" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="0.95"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M4,5.2 H12 M4,8 H12 M4,10.8 H12 M5.2,4 V12 M8,4 V12 M10.8,4 V12" class="s-status-success" stroke="#22C55E" stroke-width="1.05" stroke-linecap="round"/>
+  </g>
+</svg>

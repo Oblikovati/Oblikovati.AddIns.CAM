@@ -8,66 +8,97 @@ import (
 	"strings"
 
 	"oblikovati.org/api/client"
-	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 )
 
-// OpEditorID is the stable dockable-window id of the CAM operation editor.
-const OpEditorID = "com.oblikovati.cam.opeditor"
-
-// showOperationEditorAction opens (or refreshes) the operation editor for the last generated
-// job's currently selected operation.
 func (e *Engine) showOperationEditorAction() (*JobResult, error) {
 	e.mu.Lock()
-	job, idx := e.lastJob, e.editingOp
+	e.inspectorMode = InspectorModeOperation
+	e.inspectorParentOp = -1
 	e.mu.Unlock()
-	if _, err := e.ShowOperationEditor(job, idx); err != nil {
+	if _, err := e.registerInspector(true); err != nil {
 		return nil, err
 	}
-	return &JobResult{Summary: "CAM: operation editor open."}, nil
+	return &JobResult{Summary: "CAM: operation open in inspector."}, nil
 }
 
-// ShowOperationEditor builds the operation-editor window: a dropdown to pick which operation to
-// edit, that operation's editable parameters as fields, and a Regenerate button to re-run and
-// re-post the job with the edits. An empty job shows a hint. The window spec is assembled under
-// the engine lock (so reading operation parameters can't race a concurrent edit), then sent.
+// ShowOperationEditor switches the unified Right Dock CAM Inspector to operation idx on job
+// and makes the inspector visible.
+//
+//	_, err := eng.ShowOperationEditor(job, 0)
 func (e *Engine) ShowOperationEditor(job *Job, idx int) (wire.OKResult, error) {
-	return e.api.DockableWindows().Set(e.editorSpec(job, idx))
+	e.mu.Lock()
+	if job != nil {
+		e.lastJob = job
+	} else if idx == 0 {
+		e.lastJob = nil
+	}
+	if e.editingOp != idx {
+		e.editingOp = idx
+	}
+	e.inspectorMode = InspectorModeOperation
+	e.inspectorParentOp = -1
+	e.mu.Unlock()
+	return e.registerInspector(true)
 }
 
-// editorSpec builds the operation-editor window spec under the engine lock.
-func (e *Engine) editorSpec(job *Job, idx int) wire.DockableWindowSpec {
+func (e *Engine) operationInspectorView() ([]wire.BreadcrumbItem, []wire.PanelControlSpec, *wire.PanelFooterSpec) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	spec := wire.DockableWindowSpec{ID: OpEditorID, Title: "CAM Operation", Dock: types.DockLeft, Visible: true}
+	footer := operationInspectorFooter()
+	job := e.lastJob
 	if job == nil || len(job.Operations) == 0 {
-		spec.Controls = []wire.PanelControlSpec{client.PanelLabel("empty", "No job yet — generate one first.")}
-		return spec
+		crumbs := []wire.BreadcrumbItem{{ID: "job", Label: "Job"}}
+		empty := []wire.PanelControlSpec{client.PanelLabel("empty", "No job yet — generate one first.")}
+		return crumbs, empty, footer
 	}
-	if idx < 0 || idx >= len(job.Operations) {
-		idx = 0
-	}
-	labels := opChoices(job)
+	idx := clampOpIndex(e.editingOp, len(job.Operations))
 	op := job.Operations[idx]
-	controls := []wire.PanelControlSpec{
-		client.PanelDropdown("edit_op", "Operation", labels, labels[idx]),
-		client.PanelLabel("state", "Active: "+boolWord(op.Active())+dressupSummary(op)),
+	crumbs := []wire.BreadcrumbItem{
+		{ID: "job", Label: "Job"},
+		{ID: fmt.Sprintf("op:%d", idx), Label: fmt.Sprintf("%d: %s", idx+1, op.Label())},
 	}
-	controls = append(controls, opEditorBody(op)...)  // grouped Operation + Depths & Heights pages
-	controls = append(controls, opEditorActions()...) // Actions + Dress-ups pads + Regenerate
-	spec.Controls = controls
-	return spec
+	controls := operationHeaderControls(job, idx, op)
+	controls = append(controls, opEditorBody(op)...)
+	controls = append(controls, opEditorActions()...)
+	return crumbs, controls, footer
 }
 
-// paramControl maps a parameter to its panel control (dropdown for a choice, text box otherwise).
+func operationInspectorFooter() *wire.PanelFooterSpec {
+	return &wire.PanelFooterSpec{
+		PrimaryLabel:       "Regenerate Job",
+		PrimaryCommandID:   RegenerateCommandID,
+		SecondaryLabel:     "Preview",
+		SecondaryCommandID: PreviewProfileCommandID,
+	}
+}
+
+func operationHeaderControls(job *Job, idx int, op Operation) []wire.PanelControlSpec {
+	labels := opChoices(job)
+	return []wire.PanelControlSpec{
+		client.PanelDropdown("edit_op", "Operation", labels, labels[idx]),
+		client.PanelLabel("state", "Active: "+boolWord(op.Active())+dressupSummary(op)),
+		client.PanelButton("op_edittool", "Edit Tool Controller…", ToolEditCommandID),
+	}
+}
+
+func clampOpIndex(idx, count int) int {
+	if idx < 0 || idx >= count {
+		return 0
+	}
+	return idx
+}
+
 func paramControl(p OpParam) wire.PanelControlSpec {
 	if p.Kind == "choice" {
 		return client.PanelDropdown(p.ID, p.Label, p.Choices, p.Value)
 	}
+	if p.Kind == "number" && p.Unit != "" {
+		return valueEditorUnit(p.ID, p.Label, p.Value, p.Unit)
+	}
 	return client.PanelTextBox(p.ID, p.Label, p.Value)
 }
 
-// dressupSummary appends a " · N dressup(s)" note when the operation carries any.
 func dressupSummary(op Operation) string {
 	if h, ok := op.(dressupHolder); ok && h.DressupCount() > 0 {
 		return fmt.Sprintf("  ·  %d dressup(s)", h.DressupCount())
@@ -75,7 +106,6 @@ func dressupSummary(op Operation) string {
 	return ""
 }
 
-// opChoices labels each operation "N: Label" for the editor dropdown.
 func opChoices(job *Job) []string {
 	out := make([]string, len(job.Operations))
 	for i, op := range job.Operations {
@@ -84,29 +114,26 @@ func opChoices(job *Job) []string {
 	return out
 }
 
-// handleOpEditorEdit applies one operation-editor field change: the operation selector switches
-// which operation is edited (and refreshes the window off the session goroutine), any other
-// control sets a parameter on the selected operation. Runs on the host session goroutine, so it
-// must not make a host call inline.
 func (e *Engine) handleOpEditorEdit(controlID, value string) {
 	if controlID == "edit_op" {
 		e.mu.Lock()
 		e.editingOp = parseOpChoice(value)
-		job, idx := e.lastJob, e.editingOp
 		e.mu.Unlock()
-		go func() { _, _ = e.ShowOperationEditor(job, idx) }() // host call off the session goroutine
+		go func() {
+			_, _ = e.registerInspector(true)
+			_, _ = e.ShowBrowserTree()
+		}()
 		return
 	}
 	e.mu.Lock()
 	job, idx := e.lastJob, e.editingOp
 	if job != nil && idx >= 0 && idx < len(job.Operations) {
-		applyOpOrDressupEdit(job.Operations[idx], controlID, value) // under the lock: serialised with the editor's reads
+		applyOpOrDressupEdit(job.Operations[idx], controlID, value)
+		e.jobDirty = true
 	}
 	e.mu.Unlock()
 }
 
-// applyOpOrDressupEdit routes one editor field edit: a "dr<N>_<param>" control edits dressup N,
-// anything else is an operation parameter.
 func applyOpOrDressupEdit(op Operation, controlID, value string) {
 	if di, param, isDressup := parseDressupControl(controlID); isDressup {
 		if h, ok := op.(dressupHolder); ok {
@@ -119,7 +146,6 @@ func applyOpOrDressupEdit(op Operation, controlID, value string) {
 	}
 }
 
-// parseDressupControl reads a "dr<index>_<param>" dressup-editor control id (e.g. "dr0_width").
 func parseDressupControl(controlID string) (idx int, param string, ok bool) {
 	if !strings.HasPrefix(controlID, "dr") {
 		return 0, "", false
@@ -136,8 +162,6 @@ func parseDressupControl(controlID string) (idx int, param string, ok bool) {
 	return n, rest[cut+1:], true
 }
 
-// parseOpChoice reads the leading "N:" index of an operation-dropdown value back to a 0-based
-// operation index.
 func parseOpChoice(value string) int {
 	if i := strings.IndexByte(value, ':'); i > 0 {
 		if n, err := strconv.Atoi(strings.TrimSpace(value[:i])); err == nil {
@@ -147,8 +171,6 @@ func parseOpChoice(value string) int {
 	return 0
 }
 
-// regenerateAction re-runs the (edited) job and re-posts it, refreshing the toolpath overlay and
-// G-code.
 func (e *Engine) regenerateAction() (*JobResult, error) {
 	e.mu.Lock()
 	job := e.lastJob
@@ -156,5 +178,10 @@ func (e *Engine) regenerateAction() (*JobResult, error) {
 	if job == nil {
 		return nil, fmt.Errorf("no job to regenerate — generate one first")
 	}
-	return e.postPreviewResult(job, "regenerated with the edited parameters")
+	res, err := e.postPreviewResult(job, "regenerated with the edited parameters")
+	if err != nil {
+		return nil, err
+	}
+	_, _ = e.ShowBrowserTree()
+	return res, nil
 }

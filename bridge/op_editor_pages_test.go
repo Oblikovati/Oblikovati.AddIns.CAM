@@ -23,13 +23,13 @@ func TestOpEditorBodyGroupsParams(t *testing.T) {
 		t.Error("missing the Depths & Heights group")
 	}
 	depths, _ := findControl(body, func(c wire.PanelControlSpec) bool {
-		return c.Kind == types.PanelGroup && c.Title == "Depths & Heights"
+		return c.Kind == types.PanelAccordion && c.Title == "Depths & Heights"
 	})
 	if _, ok := findControl(depths.Children, func(c wire.PanelControlSpec) bool { return c.ID == "clearance" }); !ok {
-		t.Error("clearance should be in the Depths & Heights group")
+		t.Error("clearance should be in the Depths & Heights accordion")
 	}
 	opg, _ := findControl(body, func(c wire.PanelControlSpec) bool {
-		return c.Kind == types.PanelGroup && c.Title == "Profile"
+		return c.Kind == types.PanelAccordion && c.Title == "Profile"
 	})
 	if _, ok := findControl(opg.Children, func(c wire.PanelControlSpec) bool { return c.ID == "side" }); !ok {
 		t.Error("side should be in the Operation group")
@@ -47,7 +47,7 @@ func TestDrillingEditorSubSections(t *testing.T) {
 		}
 	}
 	peck, _ := findControl(body, func(c wire.PanelControlSpec) bool {
-		return c.Kind == types.PanelGroup && c.Title == "Peck"
+		return c.Kind == types.PanelAccordion && c.Title == "Peck"
 	})
 	if _, ok := findControl(peck.Children, func(c wire.PanelControlSpec) bool { return c.ID == "peckDepth" }); !ok {
 		t.Error("peckDepth should be in the Peck section")
