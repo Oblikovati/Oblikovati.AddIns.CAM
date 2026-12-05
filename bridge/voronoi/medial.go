@@ -19,11 +19,14 @@ type MedialEdge struct {
 	A, B MedialVertex
 }
 
+// parabolaStepScaled is the maximum XY chord spacing (in scaled Voronoi units, ~0.25 mm at
+// scale=1000) when discretizing curved parabolic point-segment medial edges (#154).
+const parabolaStepScaled = 250.0
+
 // MedialAxis builds the segment Voronoi diagram of the boundary segments and returns its finite
-// primary edges as medial edges carrying the clearance at each endpoint. Twin edges are emitted once.
-// The clearance is measured the way the reference workbench does it: to a point source (a polygon
-// vertex) it is the direct distance, to a segment source it is the perpendicular distance to that
-// edge's supporting line.
+// primary edges as medial edges carrying the clearance at each endpoint. Curved parabolic edges
+// (!IsLinear) are discretized along the exact point-segment parabola with true per-sample
+// clearance (#154). Twin edges are emitted once.
 func MedialAxis(segments []Segment) ([]MedialEdge, error) {
 	d, err := Build(nil, segments)
 	if err != nil {
@@ -40,12 +43,71 @@ func MedialAxis(segments []Segment) ([]MedialEdge, error) {
 			continue // the reverse twin of this undirected edge was already emitted
 		}
 		seen[key] = true
+		if !e.IsLinear {
+			if pts := sampleParabolicEdge(e, segments); len(pts) >= 2 {
+				for i := 1; i < len(pts); i++ {
+					out = append(out, MedialEdge{A: pts[i-1], B: pts[i]})
+				}
+				continue
+			}
+		}
 		out = append(out, MedialEdge{
 			A: MedialVertex{X: e.V0.X, Y: e.V0.Y, Clearance: clearanceAt(e.V0, e, segments)},
 			B: MedialVertex{X: e.V1.X, Y: e.V1.Y, Clearance: clearanceAt(e.V1, e, segments)},
 		})
 	}
 	return out, nil
+}
+
+// sampleParabolicEdge discretizes a curved point-segment Voronoi bisector between e.V0 and e.V1
+// using the exact parabola equation y(t) = (t² + d²)/(2d) in the directrix frame (#154).
+func sampleParabolicEdge(e Edge, segments []Segment) []MedialVertex {
+	var fx, fy float64
+	var seg Segment
+	switch {
+	case e.Cell.ContainsPoint() && !e.Twin.ContainsPoint():
+		fx, fy = sourcePoint(e.Cell, segments)
+		seg = segments[e.Twin.Index]
+	case e.Twin.ContainsPoint() && !e.Cell.ContainsPoint():
+		fx, fy = sourcePoint(e.Twin, segments)
+		seg = segments[e.Cell.Index]
+	default:
+		return nil
+	}
+	ax, ay := float64(seg.A.X), float64(seg.A.Y)
+	bx, by := float64(seg.B.X), float64(seg.B.Y)
+	segLen := math.Hypot(bx-ax, by-ay)
+	if segLen < 1e-9 {
+		return nil
+	}
+	// Unit tangent u along directrix, unit normal n pointing from directrix toward focus F.
+	ux, uy := (bx-ax)/segLen, (by-ay)/segLen
+	nx, ny := -uy, ux
+	d := (fx-ax)*nx + (fy-ay)*ny
+	if d < 0 {
+		nx, ny, d = -nx, -ny, -d
+	}
+	if d < 1e-6 {
+		return nil
+	}
+	// Origin O is the orthogonal projection of focus F onto the directrix line.
+	ox, oy := fx-d*nx, fy-d*ny
+	t0 := (e.V0.X-ox)*ux + (e.V0.Y-oy)*uy
+	t1 := (e.V1.X-ox)*ux + (e.V1.Y-oy)*uy
+	chord := math.Hypot(e.V1.X-e.V0.X, e.V1.Y-e.V0.Y)
+	steps := int(math.Ceil(chord / parabolaStepScaled))
+	if steps < 4 {
+		steps = 4
+	}
+	pts := make([]MedialVertex, steps+1)
+	pts[0] = MedialVertex{X: e.V0.X, Y: e.V0.Y, Clearance: math.Hypot(e.V0.X-fx, e.V0.Y-fy)}
+	pts[steps] = MedialVertex{X: e.V1.X, Y: e.V1.Y, Clearance: math.Hypot(e.V1.X-fx, e.V1.Y-fy)}
+	for i := 1; i < steps; i++ {
+		t := t0 + (t1-t0)*float64(i)/float64(steps)
+		y := (t*t + d*d) / (2 * d)
+		pts[i] = MedialVertex{X: ox + t*ux + y*nx, Y: oy + t*uy + y*ny, Clearance: y}
+	}
+	return pts
 }
 
 // twinKey is the canonical key of an undirected edge: its two endpoints rounded to the scaled-integer

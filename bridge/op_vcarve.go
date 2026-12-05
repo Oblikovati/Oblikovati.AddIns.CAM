@@ -17,16 +17,16 @@ import (
 // plane.
 type VCarveOp struct {
 	OpBase
-	ToolAngle   float64        // included angle of the V-bit (degrees); <=0 → 90°
-	TipDiameter float64        // flat tip diameter of the bit (mm); 0 for a sharp point
-	StepDown    float64        // max depth per roughing pass (mm); 0 → a single pass to final depth
-	Boundary    geom2d.Polygon // driving region (mm), populated by the engine
+	ToolAngle   float64          // included angle of the V-bit (degrees); <=0 → 90°
+	TipDiameter float64          // flat tip diameter of the bit (mm); 0 for a sharp point
+	StepDown    float64          // max depth per roughing pass (mm); 0 → a single pass to final depth
+	Boundary    geom2d.Polygon   // driving region (mm), populated by the engine
+	Islands     []geom2d.Polygon // optional interior islands (mm) (#154)
 }
 
-// Features reports the property groups V-carving uses (no step-down — the depth follows the
-// distance from the edge, not a fixed pass).
+// Features reports the property groups V-carving uses.
 func (op *VCarveOp) Features() FeatureFlag {
-	return FeatureTool | FeatureDepths | FeatureHeights | FeatureBaseGeometry
+	return FeatureTool | FeatureDepths | FeatureHeights | FeatureStepDown | FeatureBaseGeometry
 }
 
 // Execute generates the V-carving toolpath from the top plane (the start depth), wrapped in the
@@ -46,6 +46,7 @@ func (op *VCarveOp) Execute(job *Job) (gcode.Path, error) {
 		TipDiameter:  op.TipDiameter,
 		FinalDepth:   op.FinalDepth,
 		StepDown:     op.StepDown,
+		Islands:      op.Islands,
 	})
 	if err != nil {
 		return gcode.Path{}, fmt.Errorf("v-carve operation %q: %w", op.OpLabel, err)
