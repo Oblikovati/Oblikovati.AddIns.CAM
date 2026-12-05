@@ -17,8 +17,18 @@ func Boolean(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clip
 	return nil, fmt.Errorf(errNoCgo, "boolean clipping")
 }
 
+// BooleanPropagateZ1 is the non-cgo stub for Z-propagating boolean clipping.
+func BooleanPropagateZ1(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clips Paths, returnOpen bool) (Paths, error) {
+	return nil, fmt.Errorf(errNoCgo, "boolean clipping")
+}
+
 // Offset is the non-cgo stub for polygon offsetting; see Boolean.
 func Offset(paths Paths, join JoinType, end EndType, delta, miterLimit, arcTolerance float64) (Paths, error) {
+	return nil, fmt.Errorf(errNoCgo, "polygon offset")
+}
+
+// OffsetPreserveZ is the non-cgo stub for Z-preserving polygon offsetting.
+func OffsetPreserveZ(paths Paths, join JoinType, end EndType, delta, miterLimit, arcTolerance float64) (Paths, error) {
 	return nil, fmt.Errorf(errNoCgo, "polygon offset")
 }
 
@@ -27,7 +37,17 @@ func Simplify(paths Paths, fill FillType) (Paths, error) {
 	return nil, fmt.Errorf(errNoCgo, "polygon simplify")
 }
 
+// SimplifyPath is the non-cgo stub for single-path simplification.
+func SimplifyPath(path Path, epsilon float64, isClosed bool) (Path, error) {
+	return nil, fmt.Errorf(errNoCgo, "path simplify")
+}
+
 // PathIntersectArea is the non-cgo stub for clipping an open path by a closed area; see Boolean.
 func PathIntersectArea(subject Path, obj Paths) (Paths, error) {
+	return nil, fmt.Errorf(errNoCgo, "path-area intersection")
+}
+
+// PathIntersectAreaMode is the non-cgo stub for open/closed path-area intersection.
+func PathIntersectAreaMode(subject Path, obj Paths, isClosed bool) (Paths, error) {
 	return nil, fmt.Errorf(errNoCgo, "path-area intersection")
 }

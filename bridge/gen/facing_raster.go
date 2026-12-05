@@ -63,10 +63,8 @@ func facingStepPositions(poly geom2d.Polygon, step, origin geom2d.Point2, toolRa
 }
 
 // facingSliceSegments intersects the region polygon with the raster line at step coordinate t and
-// returns the interior (sStart, sEnd) intervals along the primary axis, sorted and paired. Port of
-// slice_wire_segments: it crosses each edge of the polygon, projects the crossing onto primary, and
-// pairs successive crossings into inside segments — so a convex region yields one segment and a
-// region pinched by an island yields several.
+// returns the interior (sStart, sEnd) intervals along the primary axis, sorted and paired. Uses a
+// half-open endpoint test (ta <= t) != (tb <= t) so monotonic vertices are counted once (#147).
 func facingSliceSegments(poly geom2d.Polygon, primary, step, origin geom2d.Point2, t float64) [][2]float64 {
 	var crossings []float64
 	n := len(poly)
@@ -74,15 +72,10 @@ func facingSliceSegments(poly geom2d.Polygon, primary, step, origin geom2d.Point
 		a, b := poly[i], poly[(i+1)%n]
 		ta := vdot(a, origin, step)
 		tb := vdot(b, origin, step)
-		denom := tb - ta
-		if math.Abs(denom) < 1e-12 { // edge parallel to the raster line
-			continue
+		if (ta <= t) == (tb <= t) {
+			continue // strictly on one side or horizontal; half-open prevents vertex double-count
 		}
-		da, db := ta-t, tb-t
-		if !((da <= 0 && db >= 0) || (da >= 0 && db <= 0)) {
-			continue
-		}
-		u := math.Max(0, math.Min(1, (t-ta)/denom))
+		u := (t - ta) / (tb - ta)
 		x := a.X + u*(b.X-a.X)
 		y := a.Y + u*(b.Y-a.Y)
 		crossings = append(crossings, primary.X*(x-origin.X)+primary.Y*(y-origin.Y))

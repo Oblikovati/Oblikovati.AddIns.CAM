@@ -16,10 +16,13 @@ import (
 // produces a bevel exactly Width wide. A sharp-tipped V-tool is assumed (no tip radius).
 type ChamferParams struct {
 	Width        float64 // mm — horizontal width of the bevel face
-	ToolAngleDeg float64 // included angle of the V-tool (degrees); <=0 → 90°
+	ToolAngleDeg float64 // included angle of the V-tool (degrees); <=0 → 90°, must be < 180°
+	TipDiameter  float64 // mm — flat tip diameter of the V-tool (0 = sharp tip)
+	ExtraDepth   float64 // mm — extra depth past bevel bottom so the zero-SFM tip clears the edge
 	Side         string  // SideOutside | SideInside | SideOn — which side of the boundary the edge faces
 	Climb        bool    // climb vs conventional milling
 	Passes       int     // number of flank passes to reach full width (>1 roughs a wide bevel); 0/1 → single pass
+	Open         bool    // true to deburr an open polyline without closing back to start
 }
 
 // defaultChamferAngleDeg is the V-tool included angle used when ToolAngleDeg is unset — 90°,
@@ -29,48 +32,54 @@ const defaultChamferAngleDeg = 90.0
 // maxChamferPasses caps the flank passes so a huge count can't explode the path.
 const maxChamferPasses = 100
 
-// GenerateChamfer cuts the bevel around the boundary with a V-tool. A single pass traces the
-// boundary offset to the edge side by the chamfer width at the chamfer depth (width /
-// tan(halfAngle)) below the top. With Passes > 1 the bevel is roughed in flank passes that step
-// the offset and depth together from the top edge down to the full width — for a wide chamfer or
-// a deburr where one full-flank cut would overload the tool.
+// GenerateChamfer cuts the bevel around the boundary with a V-tool. For a V-tool with half-angle
+// α, tip radius r_tip, and extra depth h, cutting a horizontal bevel of width W requires:
+//
+//	depth  = W / tan(α) + h
+//	offset = r_tip + h * tan(α)   (0 for a sharp tip with h = 0, so the flank cuts [-W, 0])
+//
+// With Passes > 1 the bevel is stepped in flank passes from top down to full width (#148).
 func GenerateChamfer(boundary geom2d.Polygon, top float64, feeds Feeds, p ChamferParams) ([]gcode.Command, error) {
 	if p.Width <= 0 {
 		return nil, fmt.Errorf("chamfer needs a positive width, got %g", p.Width)
 	}
-	if len(boundary) < 3 {
-		return nil, fmt.Errorf("chamfer boundary needs at least 3 points, got %d", len(boundary))
+	if p.ToolAngleDeg >= 180 {
+		return nil, fmt.Errorf("chamfer tool angle must be < 180°, got %g", p.ToolAngleDeg)
 	}
-	if _, err := chamferTipPath(boundary, p); err != nil { // the full-width pass must fit
-		return nil, err
+	if p.TipDiameter < 0 || p.ExtraDepth < 0 {
+		return nil, fmt.Errorf("chamfer tip diameter (%g) and extra depth (%g) cannot be negative", p.TipDiameter, p.ExtraDepth)
+	}
+	minPts := 3
+	if p.Open {
+		minPts = 2
+	}
+	if len(boundary) < minPts {
+		return nil, fmt.Errorf("chamfer boundary needs at least %d points, got %d", minPts, len(boundary))
 	}
 	tan := math.Tan(chamferHalfAngle(p.ToolAngleDeg))
+	offsetDist := p.TipDiameter/2 + p.ExtraDepth*tan
+	if !p.Open {
+		if _, err := chamferTipPath(boundary, p.Side, offsetDist, p.Width); err != nil {
+			return nil, err
+		}
+	}
 	n := chamferPasses(p.Passes)
 
 	var cmds []gcode.Command
 	for j := 1; j <= n; j++ {
-		pass := p
-		pass.Width = p.Width * float64(j) / float64(n) // narrower offset than the validated full pass
-		tip, err := chamferTipPath(boundary, pass)
+		w := p.Width * float64(j) / float64(n)
+		z := top - (w/tan + p.ExtraDepth)
+		if p.Open {
+			cmds = append(cmds, walkOpenPath(boundary, z, feeds)...)
+			continue
+		}
+		tip, err := chamferTipPath(boundary, p.Side, offsetDist, w)
 		if err != nil {
 			continue
 		}
-		cmds = append(cmds, walkLoopVaryingZ(orient(tip, p.Climb), chamferDepthAt(boundary, pass.Width, top, tan), feeds)...)
+		cmds = append(cmds, walkLoop(orientForSide(tip, p.Climb, p.Side), z, feeds)...)
 	}
 	return cmds, nil
-}
-
-// chamferDepthAt builds the per-point depth function for one flank pass. The bevel is Width wide, so
-// the tip normally rides at a uniform depth Width/tan below the top. But the depth is *capped* by a
-// tip point's true distance to the nearest wall: at a concave corner an inside-chamfer tip is closer
-// to a crowding edge than its width, and cutting the full depth there would drive the V-tool flank
-// into that wall. The min() only ever reduces the depth — on the common convex/outside case the
-// nearest wall is at least the offset width away, so the depth stays uniform (no over-deepening at
-// the wider diagonal of a convex offset corner).
-func chamferDepthAt(boundary geom2d.Polygon, width, top, tan float64) func(geom2d.Point2) float64 {
-	return func(pt geom2d.Point2) float64 {
-		return top - math.Min(width, geom2d.DistanceToBoundary(pt, boundary))/tan
-	}
 }
 
 // chamferPasses clamps the flank-pass count to at least one and no more than the cap.
@@ -92,19 +101,24 @@ func chamferHalfAngle(angleDeg float64) float64 {
 	return angleDeg / 2 * math.Pi / 180
 }
 
-// chamferTipPath offsets the boundary to the edge side by the chamfer width — outward for an
-// outside edge, inward for an inside one, unchanged for "on" (tip on the boundary line).
-func chamferTipPath(boundary geom2d.Polygon, p ChamferParams) (geom2d.Polygon, error) {
-	if p.Side == SideOn {
+// chamferTipPath offsets the boundary to the edge side by offsetDist (tipRadius + extraDepth*tan).
+// On SideInside it also verifies the chamfer width fits inside the feature (#148).
+func chamferTipPath(boundary geom2d.Polygon, side string, offsetDist, width float64) (geom2d.Polygon, error) {
+	if side == SideInside {
+		if _, ok := geom2d.Offset(boundary, -(offsetDist + width)); !ok {
+			return nil, fmt.Errorf("chamfer side %q: width %g collapses the contour — too wide for the feature", side, width)
+		}
+	}
+	if side == SideOn || offsetDist <= 1e-9 {
 		return boundary.EnsureCCW(), nil
 	}
-	d := p.Width
-	if p.Side == SideInside {
+	d := offsetDist
+	if side == SideInside {
 		d = -d
 	}
 	tip, ok := geom2d.Offset(boundary, d)
 	if !ok {
-		return nil, fmt.Errorf("chamfer side %q: width %g collapses the contour — too wide for the feature", p.Side, p.Width)
+		return nil, fmt.Errorf("chamfer side %q: offset %g collapses the contour", side, offsetDist)
 	}
 	return tip, nil
 }

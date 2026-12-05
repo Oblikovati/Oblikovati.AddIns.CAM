@@ -38,6 +38,12 @@ func GeneratePocket(boundary geom2d.Polygon, levels []float64, feeds Feeds, p Po
 	if p.ToolRadius <= 0 {
 		return nil, fmt.Errorf("pocket needs a positive tool radius, got %g", p.ToolRadius)
 	}
+	if p.StepOver > 1.0 {
+		return nil, fmt.Errorf("pocket step-over must be <= 1.0 (100%% of tool diameter), got %g", p.StepOver)
+	}
+	if p.FinishAllowance < 0 {
+		return nil, fmt.Errorf("pocket finish allowance cannot be negative, got %g", p.FinishAllowance)
+	}
 	wallDist := p.ToolRadius + p.FinishAllowance // roughing leaves the allowance on every wall
 	if p.Pattern == PocketZigzag {
 		return generateZigzagPocket(boundary, levels, feeds, p, wallDist)
@@ -47,12 +53,12 @@ func GeneratePocket(boundary geom2d.Polygon, levels []float64, feeds Feeds, p Po
 		return nil, pocketTooSmallErr(p, boundary)
 	}
 	roughKeepouts := grownIslands(p.Islands, wallDist)
-	finishRings, finishKeepouts := pocketFinishPass(boundary, p)
+	finish := buildPocketFinish(boundary, p)
 
 	var cmds []gcode.Command
 	for _, z := range levels {
 		cmds = append(cmds, walkPocketRings(rings, roughKeepouts, z, feeds, p.Climb)...)
-		cmds = append(cmds, walkPocketRings(finishRings, finishKeepouts, z, feeds, p.Climb)...)
+		cmds = append(cmds, walkPocketFinish(finish, z, feeds, p.Climb)...)
 	}
 	return cmds, nil
 }
@@ -83,19 +89,72 @@ func walkPocketRings(rings, keepouts []geom2d.Polygon, z float64, feeds Feeds, c
 	return cmds
 }
 
-// pocketFinishPass builds the finishing rings (right at every wall) and their keepouts, or nil
-// when no FinishAllowance was asked for. The outer wall is the boundary offset in by one radius;
-// each island wall is the island offset out by one radius. The finish rings route around the
-// islands grown by just the radius (the walls they are cleaning to).
-func pocketFinishPass(boundary geom2d.Polygon, p PocketParams) (rings, keepouts []geom2d.Polygon) {
+// pocketFinish separates the outer wall finish ring from each island finish ring so island rings
+// are clipped against the outer boundary and sibling islands — never against themselves (#146).
+type pocketFinish struct {
+	outer       geom2d.Polygon
+	hasOuter    bool
+	islandRings []geom2d.Polygon
+}
+
+// buildPocketFinish builds the outer and island wall finish rings when FinishAllowance > 0.
+func buildPocketFinish(boundary geom2d.Polygon, p PocketParams) pocketFinish {
 	if p.FinishAllowance <= 0 {
-		return nil, nil
+		return pocketFinish{}
 	}
+	var f pocketFinish
 	if wall, ok := geom2d.Offset(boundary, -p.ToolRadius); ok {
-		rings = append(rings, wall)
+		f.outer, f.hasOuter = wall, true
 	}
-	rings = append(rings, islandFinishRings(p.Islands, p.ToolRadius)...)
-	return rings, grownIslands(p.Islands, p.ToolRadius)
+	f.islandRings = islandFinishRings(p.Islands, p.ToolRadius)
+	return f
+}
+
+// walkPocketFinish walks the outer wall finish ring (inside winding, clipped around all islands)
+// and each island finish ring (outside winding, clipped inside outer wall and outside sibling
+// islands, never self-clipped) (#146).
+func walkPocketFinish(f pocketFinish, z float64, feeds Feeds, climb bool) []gcode.Command {
+	var cmds []gcode.Command
+	if f.hasOuter {
+		cmds = append(cmds, walkPocketRings([]geom2d.Polygon{f.outer}, f.islandRings, z, feeds, climb)...)
+	}
+	for i, ring := range f.islandRings {
+		oriented := orientForSide(ring, climb, SideOutside)
+		runs := [][]geom2d.Point2{closeLoop(oriented)}
+		if f.hasOuter {
+			runs = clipRunsInside(runs, f.outer)
+		}
+		for j, other := range f.islandRings {
+			if j == i {
+				continue // never self-clip an island finish ring against itself (#146)
+			}
+			runs = clipRunsOutside(runs, other)
+		}
+		for _, run := range runs {
+			if len(run) == len(oriented)+1 && !f.hasOuter && len(f.islandRings) == 1 {
+				cmds = append(cmds, walkLoop(oriented, z, feeds)...)
+			} else {
+				cmds = append(cmds, walkOpenPath(run, z, feeds)...)
+			}
+		}
+	}
+	return cmds
+}
+
+func clipRunsInside(runs [][]geom2d.Point2, region geom2d.Polygon) [][]geom2d.Point2 {
+	var next [][]geom2d.Point2
+	for _, run := range runs {
+		next = append(next, geom2d.ClipInside(run, region)...)
+	}
+	return next
+}
+
+func clipRunsOutside(runs [][]geom2d.Point2, keepout geom2d.Polygon) [][]geom2d.Point2 {
+	var next [][]geom2d.Point2
+	for _, run := range runs {
+		next = append(next, geom2d.ClipOutside(run, keepout)...)
+	}
+	return next
 }
 
 // islandFinishRings returns one ring hugging each island wall (the island offset outward by the
@@ -152,8 +211,7 @@ func closeLoop(poly geom2d.Polygon) []geom2d.Point2 {
 
 // retractThreshold is the maximum horizontal link distance (mm) for which the tool is kept
 // down at cutting depth between consecutive cut runs; beyond it the tool retracts, rapids,
-// and re-plunges. Defaults to one tool diameter when unset — FreeCAD's "1 * OpToolDiameter"
-// migration of the old KeepToolDown flag (see App/Area.cpp toPath threshold).
+// and re-plunges. Defaults to one tool diameter when unset.
 func (p PocketParams) retractThreshold() float64 {
 	if p.RetractThreshold > 0 {
 		return p.RetractThreshold

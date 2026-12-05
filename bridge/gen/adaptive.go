@@ -44,7 +44,7 @@ func GenerateAdaptive(boundary geom2d.Polygon, levels []float64, feeds Feeds, p 
 		return nil, fmt.Errorf("adaptive clearing: tool radius %g (+ allowance %g) is too large to enter the region (area %g)", p.ToolRadius, p.FinishAllowance, boundary.Area())
 	}
 	keepouts := grownIslands(p.Islands, wallDist)
-	finishRings, finishKeepouts := pocketFinishPass(boundary, PocketParams{ToolRadius: p.ToolRadius, Islands: p.Islands, FinishAllowance: p.FinishAllowance})
+	finish := buildPocketFinish(boundary, PocketParams{ToolRadius: p.ToolRadius, Islands: p.Islands, FinishAllowance: p.FinishAllowance})
 
 	var cmds []gcode.Command
 	for _, z := range levels {
@@ -53,7 +53,7 @@ func GenerateAdaptive(boundary geom2d.Polygon, levels []float64, feeds Feeds, p 
 		} else {
 			cmds = append(cmds, walkClippedRings(rings, keepouts, z, feeds, p.Climb)...)
 		}
-		cmds = append(cmds, walkPocketRings(finishRings, finishKeepouts, z, feeds, p.Climb)...)
+		cmds = append(cmds, walkPocketFinish(finish, z, feeds, p.Climb)...)
 	}
 	return cmds, nil
 }

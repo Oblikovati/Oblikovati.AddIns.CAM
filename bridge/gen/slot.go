@@ -20,33 +20,52 @@ type SlotParams struct {
 	Width      float64 // mm — full slot width (>= tool diameter)
 	StepOver   float64 // fraction of tool diameter between side passes (0..1); 0 → 0.75
 	Climb      bool    // climb vs conventional
+	Open       bool    // true to cut an open polyline slot without closing back to start (#148)
 }
 
 // defaultSlotStepOver is the side-pass spacing (fraction of tool diameter) when StepOver is unset.
 const defaultSlotStepOver = 0.75
 
-// GenerateSlot cuts a slot of Width centred on the boundary: the centreline pass plus symmetric
-// passes offset to each side out to (Width − toolDiameter)/2, walked at every depth level. A
-// width at or below the tool diameter collapses to the single centreline pass.
+// GenerateSlot cuts a slot of Width centred on the boundary: centerline pass first, then
+// symmetric side passes widening outward to ±(Width − toolDiameter)/2 with matching climb
+// winding on inner vs outer walls (#148).
 func GenerateSlot(boundary geom2d.Polygon, levels []float64, feeds Feeds, p SlotParams) ([]gcode.Command, error) {
 	if p.ToolRadius <= 0 {
 		return nil, fmt.Errorf("slot needs a positive tool radius, got %g", p.ToolRadius)
 	}
-	if len(boundary) < 3 {
-		return nil, fmt.Errorf("slot boundary needs at least 3 points, got %d", len(boundary))
+	if p.StepOver > 1.0 {
+		return nil, fmt.Errorf("slot step-over must be <= 1.0, got %g", p.StepOver)
+	}
+	minPts := 3
+	if p.Open {
+		minPts = 2
+	}
+	if len(boundary) < minPts {
+		return nil, fmt.Errorf("slot boundary needs at least %d points, got %d", minPts, len(boundary))
 	}
 	if p.Width < 2*p.ToolRadius {
 		return nil, fmt.Errorf("slot width %g is narrower than the tool diameter %g", p.Width, 2*p.ToolRadius)
 	}
 	offsets := slotOffsets(p.Width/2-p.ToolRadius, p.stepDistance())
-	rings := slotRings(boundary, offsets)
-	if len(rings) == 0 {
+	if p.Open {
+		var cmds []gcode.Command
+		for _, z := range levels {
+			cmds = append(cmds, walkOpenPath(boundary, z, feeds)...)
+		}
+		return cmds, nil
+	}
+	passes := slotRings(boundary, offsets)
+	if len(passes) == 0 {
 		return nil, fmt.Errorf("slot: width %g too wide for the feature (every side pass collapses)", p.Width)
 	}
 	var cmds []gcode.Command
 	for _, z := range levels {
-		for _, ring := range rings {
-			cmds = append(cmds, walkLoop(orient(ring, p.Climb), z, feeds)...)
+		for _, pass := range passes {
+			side := SideInside
+			if pass.offset < -1e-9 {
+				side = SideOutside // inner wall of a closed groove has material on the inside
+			}
+			cmds = append(cmds, walkLoop(orientForSide(pass.ring, p.Climb, side), z, feeds)...)
 		}
 	}
 	return cmds, nil
@@ -62,35 +81,38 @@ func (p SlotParams) stepDistance() float64 {
 	return frac * 2 * p.ToolRadius
 }
 
-// slotOffsets returns the symmetric pass offsets from −halfClear to +halfClear (inclusive),
-// always including the centreline (0). A non-positive halfClear yields just the centreline.
+// slotOffsets returns pass offsets ordered centerline-first (0), then widening symmetrically
+// (-d, +d, ..., -halfClear, +halfClear) so walls are widened after slotting the center (#148).
 func slotOffsets(halfClear, spacing float64) []float64 {
 	if halfClear <= 1e-9 || spacing <= 0 {
 		return []float64{0}
 	}
-	n := int(math.Ceil(2 * halfClear / spacing))
-	if n%2 == 1 {
-		n++ // keep the centreline (0) on the grid
-	}
-	offsets := make([]float64, 0, n+1)
-	for i := 0; i <= n; i++ {
-		offsets = append(offsets, -halfClear+2*halfClear*float64(i)/float64(n))
+	steps := int(math.Ceil(halfClear / spacing))
+	offsets := make([]float64, 0, 2*steps+1)
+	offsets = append(offsets, 0)
+	for k := 1; k <= steps; k++ {
+		d := halfClear * float64(k) / float64(steps)
+		offsets = append(offsets, -d, d)
 	}
 	return offsets
 }
 
-// slotRings offsets the boundary by each pass offset, dropping any that collapse (an inward
-// offset that pinches out in a tight feature). The centreline (offset 0) is the boundary itself.
-func slotRings(boundary geom2d.Polygon, offsets []float64) []geom2d.Polygon {
-	var rings []geom2d.Polygon
+type slotPass struct {
+	offset float64
+	ring   geom2d.Polygon
+}
+
+// slotRings offsets the boundary by each pass offset, dropping any that collapse.
+func slotRings(boundary geom2d.Polygon, offsets []float64) []slotPass {
+	var passes []slotPass
 	for _, o := range offsets {
 		if math.Abs(o) < 1e-9 {
-			rings = append(rings, boundary.EnsureCCW())
+			passes = append(passes, slotPass{offset: 0, ring: boundary.EnsureCCW()})
 			continue
 		}
 		if ring, ok := geom2d.Offset(boundary, o); ok {
-			rings = append(rings, ring)
+			passes = append(passes, slotPass{offset: o, ring: ring})
 		}
 	}
-	return rings
+	return passes
 }

@@ -57,7 +57,8 @@ type EngraveOp struct {
 	OpBase
 	StepDown float64        // max Z step per pass (mm); <=0 → single pass
 	Climb    bool           // cut direction
-	Boundary geom2d.Polygon // contour to engrave (mm)
+	Open     bool           // true to engrave open strokes without closing back to start (#148)
+	Boundary geom2d.Polygon // contour or open stroke to engrave (mm)
 }
 
 // Features reports the property groups engraving uses (no tool compensation, so the radius
@@ -67,21 +68,35 @@ func (op *EngraveOp) Features() FeatureFlag {
 }
 
 // Execute generates the engraving toolpath: the contour run on the tool centre at each depth
-// level. A zero tool radius is allowed (engraving with a V-bit tip is modelled as side "on").
+// level. A zero tool radius is allowed (engraving with a V-bit tip is modelled as side "on"),
+// and Open=true leaves strokes open (#148).
 func (op *EngraveOp) Execute(job *Job) (gcode.Path, error) {
 	tc, err := op.resolveTool(job)
 	if err != nil {
 		return gcode.Path{}, err
 	}
-	if len(op.Boundary) < 3 {
-		return gcode.Path{}, fmt.Errorf("engrave operation %q has no boundary contour", op.OpLabel)
-	}
 	feeds := op.feeds(tc)
-	cmds, err := gen.GenerateProfile(op.Boundary, gen.DepthLevels(op.StartDepth, op.FinalDepth, op.StepDown), feeds, gen.ProfileParams{
-		ToolRadius: tc.Tool.Diameter / 2,
-		Side:       gen.SideOn,
-		Climb:      op.Climb,
-	})
+	levels := gen.DepthLevels(op.StartDepth, op.FinalDepth, op.StepDown)
+	var cmds []gcode.Command
+	if op.Open {
+		if len(op.Boundary) < 2 {
+			return gcode.Path{}, fmt.Errorf("engrave operation %q has no stroke points", op.OpLabel)
+		}
+		cmds, err = gen.GenerateOpenPath(op.Boundary, levels, feeds)
+	} else {
+		if len(op.Boundary) < 3 {
+			return gcode.Path{}, fmt.Errorf("engrave operation %q has no boundary contour", op.OpLabel)
+		}
+		radius := tc.Tool.Diameter / 2
+		if radius <= 0 {
+			radius = 1e-3 // pointed V-bit / scribing tip runs SideOn without offset (#148)
+		}
+		cmds, err = gen.GenerateProfile(op.Boundary, levels, feeds, gen.ProfileParams{
+			ToolRadius: radius,
+			Side:       gen.SideOn,
+			Climb:      op.Climb,
+		})
+	}
 	if err != nil {
 		return gcode.Path{}, fmt.Errorf("engrave operation %q: %w", op.OpLabel, err)
 	}

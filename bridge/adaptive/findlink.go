@@ -45,11 +45,13 @@ func (rp *regionProcessor) findLinkPath(prevPoint *clipper.IntPoint, pathStart c
 	beaconOffset := math.Max(math.Min(rp.s.stepOverScaled, linkDistance/2)*1.5, 8*minStepClipper)
 
 	// plan the lead-in as a reverse-direction lead-out, leaving the path toward a side beacon
-	near := distancePointToPathsSqrd(toolBoundPaths, endPoint)
 	revEndDir := DoublePoint{X: -pathDir.X, Y: -pathDir.Y}
-	endBoundaryDir := getPathDirectionV(toolBoundPaths[near.pathIndex], near.segmentIndex)
-	if near.distSqrd > beaconOffset {
-		endBoundaryDir = pathDir // boundary far away → use the beacon to leave the path
+	endBoundaryDir := pathDir
+	if len(toolBoundPaths) > 0 {
+		near := distancePointToPathsSqrd(toolBoundPaths, endPoint)
+		if near.pathIndex >= 0 && near.pathIndex < len(toolBoundPaths) && near.distSqrd <= beaconOffset {
+			endBoundaryDir = getPathDirectionV(toolBoundPaths[near.pathIndex], near.segmentIndex)
+		}
 	}
 	endBeaconDir := DoublePoint{X: revEndDir.X - endBoundaryDir.Y, Y: revEndDir.Y + endBoundaryDir.X}
 	normalizeV(&endBeaconDir)

@@ -208,3 +208,56 @@ func TestPathIntersectAreaOutsideIsEmpty(t *testing.T) {
 		t.Fatalf("a ring entirely outside the area = %v, want empty", got)
 	}
 }
+
+func TestOffsetPreserveZPropagatesTagAndResolvesIslandOverlap(t *testing.T) {
+	outer := rect(0, 0, 200, 200)
+	for i := range outer {
+		outer[i].Z = 1
+	}
+	// Two nearby CW islands whose outward offsets overlap: unified ClipperOffset must merge them.
+	i1 := rect(60, 80, 90, 120)
+	i2 := rect(100, 80, 130, 120)
+	ReversePath(i1)
+	ReversePath(i2)
+	for i := range i1 {
+		i1[i].Z = 1
+		i2[i].Z = 1
+	}
+	got, err := OffsetPreserveZ(Paths{outer, i1, i2}, Round, ClosedPolygon, -10, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("merged island offsets should yield 2 loops (outer + 1 merged island), got %d", len(got))
+	}
+	for _, p := range got {
+		for _, pt := range p {
+			if pt.Z != 1 {
+				t.Fatalf("OffsetPreserveZ lost Z=1 tag on %+v", pt)
+			}
+		}
+	}
+}
+
+func TestSimplifyOpenPathPreservesEndpoints(t *testing.T) {
+	open := Path{{0, 0, 0}, {50, 0, 0}, {100, 0, 0}, {100, 100, 0}}
+	got, err := SimplifyPath(open, 1.0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].X != 0 || got[2].X != 100 || got[2].Y != 100 {
+		t.Fatalf("open SimplifyPath = %v, want 3 points from (0,0) to (100,100)", got)
+	}
+}
+
+func TestPathIntersectAreaPreservesSingleEdgeDirection(t *testing.T) {
+	// Single open edge from X=-50 to X=150 clipped to [0,100]: must keep +X direction (0 -> 100).
+	seg := Path{{-50, 50, 0}, {150, 50, 0}}
+	got, err := PathIntersectAreaMode(seg, Paths{rect(0, 0, 100, 100)}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0]) != 2 || got[0][0].X != 0 || got[0][1].X != 100 {
+		t.Fatalf("single-edge open clip direction lost: %v", got)
+	}
+}

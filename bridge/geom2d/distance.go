@@ -33,6 +33,10 @@ func MaxInscribedCircle(poly Polygon) (Point2, float64) {
 		return Point2{}, 0
 	}
 	minX, minY, maxX, maxY := polygonBounds(poly)
+	span := math.Max(maxX-minX, maxY-minY)
+	if span <= epsilon {
+		return Point2{X: minX, Y: minY}, 0 // degenerate zero-area polygon (#145)
+	}
 	best, bestD := Point2{}, 0.0
 	consider := func(p Point2) {
 		if poly.Contains(p) {
@@ -41,13 +45,14 @@ func MaxInscribedCircle(poly Polygon) (Point2, float64) {
 			}
 		}
 	}
-	step := math.Max(maxX-minX, maxY-minY) / 40
-	for x := minX; x <= maxX; x += step {
-		for y := minY; y <= maxY; y += step {
+	stepX := math.Max((maxX-minX)/40, epsilon)
+	stepY := math.Max((maxY-minY)/40, epsilon)
+	for x := minX; x <= maxX; x += stepX {
+		for y := minY; y <= maxY; y += stepY {
 			consider(Point2{X: x, Y: y})
 		}
 	}
-	for s := step; s > 1e-4; s /= 2 { // refine around the best candidate
+	for s := span / 40; s > 1e-4; s /= 2 { // refine around the best candidate
 		for dx := -1; dx <= 1; dx++ {
 			for dy := -1; dy <= 1; dy++ {
 				consider(Point2{X: best.X + float64(dx)*s, Y: best.Y + float64(dy)*s})

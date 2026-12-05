@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"fmt"
+	"math"
 
 	"oblikovati.org/cam/bridge/adaptive"
 	"oblikovati.org/cam/bridge/gcode"
@@ -18,10 +19,18 @@ const adaptiveSolverTolerance = 0.1
 // StepOver is unset — 10%, the HSM signature.
 const adaptiveDefaultStepOver = 0.1
 
-// solverToolpath generates the adaptive clearing toolpath with the faithful constant-engagement
-// solver: it builds the solver config from the op, runs the region clearing once in XY, and emits
-// the resulting helix-entry + cutting/link moves at each depth level. Returns adaptive.ErrUnavailable
-// (wrapped) when the clearing engine is not built in, so the caller can fall back to the spiral.
+// adaptiveLiftDistance is the small Z lift (mm) applied during MotionLinkClear rapid moves over
+// already-cleared stock so the cutter bottom never rubs the floor (#149).
+const adaptiveLiftDistance = 0.2
+
+// adaptiveHelixRampAngleDeg is the helical entry ramp angle (degrees) used to bore smoothly into
+// each depth level instead of plunging vertically (#149).
+const adaptiveHelixRampAngleDeg = 5.0
+
+// solverToolpath generates the adaptive clearing toolpath with the constant-engagement solver:
+// it builds the solver config from the op, runs region clearing once in XY, and emits helical
+// entry + cutting/link moves per region across all depth levels (#149). Returns
+// adaptive.ErrUnavailable (wrapped) when the clearing engine is not built in.
 func (op *AdaptiveOp) solverToolpath(tc ToolController, feeds gen.Feeds) (gcode.Path, error) {
 	cfg := adaptive.Config{
 		ToolDiameter:          tc.Tool.Diameter,
@@ -29,7 +38,7 @@ func (op *AdaptiveOp) solverToolpath(tc ToolController, feeds gen.Feeds) (gcode.
 		Tolerance:             adaptiveSolverTolerance,
 		StockToLeave:          op.FinishAllowance,
 		ForceInsideOut:        true,
-		FinishingProfile:      op.FinishAllowance > 0,
+		FinishingProfile:      true,
 		KeepToolDownDistRatio: 3.0,
 		OpType:                adaptive.ClearingInside,
 	}
@@ -44,11 +53,10 @@ func (op *AdaptiveOp) solverToolpath(tc ToolController, feeds gen.Feeds) (gcode.
 		return gcode.Path{}, err
 	}
 
+	levels := gen.DepthLevels(op.StartDepth, op.FinalDepth, op.StepDown)
 	var cmds []gcode.Command
-	for _, z := range gen.DepthLevels(op.StartDepth, op.FinalDepth, op.StepDown) {
-		for _, out := range outputs {
-			cmds = append(cmds, adaptiveRegionCommands(out, z, feeds)...)
-		}
+	for _, out := range outputs {
+		cmds = append(cmds, adaptiveRegionAllLevels(out, op.StartDepth, levels, feeds)...)
 	}
 	if !hasCuttingMove(cmds) {
 		return gcode.Path{}, fmt.Errorf("adaptive clearing: tool diameter %g is too large to enter the region (area %g)", tc.Tool.Diameter, op.Boundary.Area())
@@ -56,36 +64,103 @@ func (op *AdaptiveOp) solverToolpath(tc ToolController, feeds gen.Feeds) (gcode.
 	return op.frame(cmds), nil
 }
 
-// adaptiveStepOverFactor converts the op's step-over (a fraction of the tool diameter) to the
-// solver's radial-engagement factor (a fraction of the tool radius), i.e. ×2.
+// adaptiveStepOverFactor normalises the op's step-over (fraction of tool diameter) for the solver,
+// defaulting to adaptiveDefaultStepOver and clamping to <= 0.9 (#149).
 func adaptiveStepOverFactor(stepOver float64) float64 {
 	if stepOver <= 0 {
-		stepOver = adaptiveDefaultStepOver
+		return adaptiveDefaultStepOver
 	}
-	return stepOver * 2
+	if stepOver > 0.9 {
+		return 0.9
+	}
+	return stepOver
 }
 
-// adaptiveRegionCommands frames one cleared region at depth z: rapid in and plunge at the start
-// point, walk the region's adaptive/link toolpaths, then retract.
-func adaptiveRegionCommands(out adaptive.Output, z float64, feeds gen.Feeds) []gcode.Command {
-	if len(out.AdaptivePaths) == 0 {
+// adaptiveRegionAllLevels emits all Z depth levels for one connected region before moving to the
+// next region, ramping helically from each previous depth down to the next (#149).
+func adaptiveRegionAllLevels(out adaptive.Output, startDepth float64, levels []float64, feeds gen.Feeds) []gcode.Command {
+	if len(out.AdaptivePaths) == 0 || len(levels) == 0 {
 		return nil
 	}
 	cmds := []gcode.Command{
 		gcode.NewCommand("G0", map[string]float64{"Z": feeds.ClearanceZ}),
 		gcode.NewCommand("G0", map[string]float64{"X": out.StartPoint.X, "Y": out.StartPoint.Y}),
 		gcode.NewCommand("G0", map[string]float64{"Z": feeds.SafeZ}),
-		gcode.NewCommand("G1", map[string]float64{"Z": z, "F": feeds.Vert}),
 	}
-	for _, tp := range out.AdaptivePaths {
-		cmds = append(cmds, adaptiveMotionCommands(tp, z, feeds)...)
+	prevZ := startDepth
+	for i, z := range levels {
+		if i > 0 {
+			cmds = append(cmds, adaptiveReturnToStart(out, prevZ, feeds)...)
+		}
+		cmds = append(cmds, adaptiveHelixEntry(out.HelixCenter, out.StartPoint, prevZ, z, feeds)...)
+		for _, tp := range out.AdaptivePaths {
+			cmds = append(cmds, adaptiveMotionCommands(tp, z, feeds)...)
+		}
+		prevZ = z
 	}
 	return append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": feeds.ClearanceZ}))
 }
 
-// adaptiveMotionCommands emits one sub-path: engaged cuts as G1 feeds, a cleared link as a stay-down
-// rapid, and a not-clear link as a retract / reposition / plunge (the always-retract simplification
-// where keeping the tool down is unsafe).
+// adaptiveReturnToStart repositions the cutter back to StartPoint between depth levels.
+func adaptiveReturnToStart(out adaptive.Output, prevZ float64, feeds gen.Feeds) []gcode.Command {
+	if out.ReturnMotion == adaptive.MotionLinkClear {
+		return []gcode.Command{
+			gcode.NewCommand("G0", map[string]float64{"Z": prevZ + adaptiveLiftDistance}),
+			gcode.NewCommand("G0", map[string]float64{"X": out.StartPoint.X, "Y": out.StartPoint.Y}),
+		}
+	}
+	return []gcode.Command{
+		gcode.NewCommand("G0", map[string]float64{"Z": feeds.ClearanceZ}),
+		gcode.NewCommand("G0", map[string]float64{"X": out.StartPoint.X, "Y": out.StartPoint.Y}),
+		gcode.NewCommand("G0", map[string]float64{"Z": feeds.SafeZ}),
+	}
+}
+
+// adaptiveHelixEntry emits a CCW G3 helical ramp from topZ down to targetZ about center starting
+// at start, followed by one flat cleanup circle at targetZ. Falls back to a vertical G1 plunge
+// when the helix radius is negligible or topZ <= targetZ (#149).
+func adaptiveHelixEntry(center, start adaptive.DoublePoint, topZ, targetZ float64, feeds gen.Feeds) []gcode.Command {
+	dx := start.X - center.X
+	dy := start.Y - center.Y
+	radius := math.Hypot(dx, dy)
+	drop := topZ - targetZ
+	if radius < 1e-4 || drop <= 1e-6 {
+		return []gcode.Command{gcode.NewCommand("G1", map[string]float64{"Z": targetZ, "F": feeds.Vert})}
+	}
+	pitch := 2 * math.Pi * radius * math.Tan(adaptiveHelixRampAngleDeg*math.Pi/180)
+	turns := int(math.Ceil(drop / pitch))
+	if turns < 1 {
+		turns = 1
+	}
+	dzHalf := drop / float64(turns*2)
+	oppX, oppY := center.X-dx, center.Y-dy
+
+	cmds := make([]gcode.Command, 0, turns*2+3)
+	cmds = append(cmds, gcode.NewCommand("G1", map[string]float64{"Z": topZ, "F": feeds.Vert}))
+	curZ := topZ
+	for i := 0; i < turns; i++ {
+		curZ -= dzHalf
+		cmds = append(cmds, gcode.NewCommand("G3", map[string]float64{
+			"X": oppX, "Y": oppY, "Z": curZ, "I": -dx, "J": -dy, "F": feeds.Vert,
+		}))
+		curZ -= dzHalf
+		if i == turns-1 {
+			curZ = targetZ
+		}
+		cmds = append(cmds, gcode.NewCommand("G3", map[string]float64{
+			"X": start.X, "Y": start.Y, "Z": curZ, "I": dx, "J": dy, "F": feeds.Vert,
+		}))
+	}
+	// Flat cleanup circle at targetZ so the hole floor is level before radial engagement begins.
+	cmds = append(cmds,
+		gcode.NewCommand("G3", map[string]float64{"X": oppX, "Y": oppY, "I": -dx, "J": -dy, "F": feeds.Horiz}),
+		gcode.NewCommand("G3", map[string]float64{"X": start.X, "Y": start.Y, "I": dx, "J": dy, "F": feeds.Horiz}),
+	)
+	return cmds
+}
+
+// adaptiveMotionCommands emits one sub-path: engaged cuts as G1 feeds, a cleared link as a lifted
+// stay-down rapid (+adaptiveLiftDistance), and a not-clear link as a full retract/reposition/plunge.
 func adaptiveMotionCommands(tp adaptive.TPath, z float64, feeds gen.Feeds) []gcode.Command {
 	if len(tp.Pts) == 0 {
 		return nil
@@ -100,10 +175,12 @@ func adaptiveMotionCommands(tp adaptive.TPath, z float64, feeds gen.Feeds) []gco
 			gcode.NewCommand("G1", map[string]float64{"Z": z, "F": feeds.Vert}),
 		}
 	case adaptive.MotionLinkClear:
-		cmds := make([]gcode.Command, 0, len(tp.Pts))
+		cmds := make([]gcode.Command, 0, len(tp.Pts)+2)
+		cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": z + adaptiveLiftDistance}))
 		for _, p := range tp.Pts {
 			cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"X": p.X, "Y": p.Y}))
 		}
+		cmds = append(cmds, gcode.NewCommand("G0", map[string]float64{"Z": z}))
 		return cmds
 	default: // MotionCutting
 		cmds := make([]gcode.Command, 0, len(tp.Pts))

@@ -25,43 +25,50 @@ func generateZigzagPocket(boundary geom2d.Polygon, levels []float64, feeds Feeds
 		return nil, pocketTooSmallErr(p, boundary)
 	}
 	keepouts := grownIslands(p.Islands, wallDist)
-	finishRings, finishKeepouts := pocketFinishPass(boundary, p)
+	finish := buildPocketFinish(boundary, p)
 
 	minX, _, maxX, _ := bounds(inset)
 	rows := scanRows(inset, p.stepDistance())
 
 	var cmds []gcode.Command
 	for _, z := range levels {
-		cmds = append(cmds, zigzagLevel(inset, keepouts, minX, maxX, rows, z, feeds, p.OneWay, p.retractThreshold())...)
-		cmds = append(cmds, walkPocketRings(finishRings, finishKeepouts, z, feeds, p.Climb)...)
+		cmds = append(cmds, zigzagLevel(inset, keepouts, minX, maxX, rows, z, feeds, p.OneWay, p.Climb, p.retractThreshold())...)
+		cmds = append(cmds, walkPocketFinish(finish, z, feeds, p.Climb)...)
 	}
 	return cmds, nil
 }
 
-// scanRows returns the Y positions of the scan lines across the inset region, spaced by no more
-// than spacing and inset half a step from the extremes so the first/last rows are not on the wall.
+// scanRows returns the Y positions of the scan lines spanning wall-to-wall across the inset
+// region (nudged 1e-4 mm inside minY/maxY so ClipInside hits cleanly without leaving step/2
+// uncut strips along top/bottom walls) (#146).
 func scanRows(inset geom2d.Polygon, spacing float64) []float64 {
 	_, minY, _, maxY := bounds(inset)
-	if spacing <= 0 || maxY-minY <= spacing {
+	span := maxY - minY
+	if spacing <= 0 || span <= 1e-3 {
 		return []float64{(minY + maxY) / 2}
 	}
-	n := int((maxY-minY)/spacing) + 1
-	step := (maxY - minY) / float64(n)
-	rows := make([]float64, 0, n)
-	for y := minY + step/2; y < maxY; y += step {
-		rows = append(rows, y)
+	const wallEps = 1e-4
+	lo, hi := minY+wallEps, maxY-wallEps
+	n := int((hi-lo)/spacing) + 1
+	if n < 1 {
+		return []float64{(minY + maxY) / 2}
+	}
+	step := (hi - lo) / float64(n)
+	rows := make([]float64, 0, n+1)
+	for i := 0; i <= n; i++ {
+		rows = append(rows, lo+float64(i)*step)
 	}
 	return rows
 }
 
 // zigzagLevel builds one depth level's runs and walks them. The default back-and-forth (zigzag)
 // alternates row direction and links consecutive rows at depth; oneWay cuts every row in the same
-// direction (consistent climb/conventional for a cleaner finish), rapiding back between rows.
-func zigzagLevel(inset geom2d.Polygon, islands []geom2d.Polygon, minX, maxX float64, rows []float64, z float64, feeds Feeds, oneWay bool, threshold float64) []gcode.Command {
+// direction (reversing when !climb for consistent cut direction), rapiding back between rows.
+func zigzagLevel(inset geom2d.Polygon, islands []geom2d.Polygon, minX, maxX float64, rows []float64, z float64, feeds Feeds, oneWay, climb bool, threshold float64) []gcode.Command {
 	var ordered [][]geom2d.Point2
 	for i, y := range rows {
 		runs := rowRuns(inset, islands, minX, maxX, y)
-		if !oneWay && i%2 == 1 {
+		if (oneWay && climb) || (!oneWay && i%2 == 1) {
 			runs = reverseRuns(runs)
 		}
 		ordered = append(ordered, runs...)
@@ -160,10 +167,7 @@ func plungeAt(pt geom2d.Point2, z float64, feeds Feeds) []gcode.Command {
 }
 
 // keepDownLink reports whether the tool should stay at cutting depth across the link a→b rather
-// than retract. Faithful to FreeCAD's area walk (App/Area.cpp toPath): the horizontal hop must be
-// within the retract threshold — a long reposition is faster and safer as a G0 retract+rapid than
-// feeding slowly at depth — AND the straight link must stay inside the already-cleared pocket so a
-// short hop across an island wall still retracts. The distance is compared squared, as FreeCAD does.
+// than retract: the horizontal hop must be within threshold AND stay inside the cleared pocket.
 func keepDownLink(a, b geom2d.Point2, inset geom2d.Polygon, islands []geom2d.Polygon, threshold float64) bool {
 	dx, dy := b.X-a.X, b.Y-a.Y
 	if dx*dx+dy*dy > threshold*threshold {
@@ -172,17 +176,18 @@ func keepDownLink(a, b geom2d.Point2, inset geom2d.Polygon, islands []geom2d.Pol
 	return connectorClear(a, b, inset, islands)
 }
 
-// connectorClear reports whether the straight move a→b stays inside the pocket: it must not cross
-// out through the inset boundary nor cross into any island. The runs' endpoints are already on or
-// inside the inset and outside the islands, so "crosses nothing" means the whole link stays clear —
-// and a link running along a wall (collinear with the boundary) is allowed, so consecutive rows
-// can be joined at depth along the inset edge.
+// connectorClear reports whether the straight move a→b stays inside the pocket without crossing
+// out through a concave notch or into any island (#146).
 func connectorClear(a, b geom2d.Point2, inset geom2d.Polygon, islands []geom2d.Polygon) bool {
 	if inset.SegmentCrosses(a, b) {
 		return false
 	}
+	mid := midpoint(a, b)
+	if !inset.Contains(mid) && geom2d.DistanceToBoundary(mid, inset) > 1e-5 {
+		return false // chord bridges outside a concave U-/C-pocket peninsula (#146)
+	}
 	for _, isl := range islands {
-		if isl.SegmentCrosses(a, b) || isl.Contains(midpoint(a, b)) {
+		if isl.SegmentCrosses(a, b) || isl.Contains(mid) {
 			return false
 		}
 	}

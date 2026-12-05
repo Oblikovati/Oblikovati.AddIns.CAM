@@ -214,5 +214,8 @@ func assertNoErrorFlags(t *testing.T, outputs []Output) {
 		if o.FinishingLeadInFailed {
 			t.Fatalf("region %d: finishing lead-in failed", i)
 		}
+		if o.FailedToSetUpFinishingPass {
+			t.Fatalf("region %d: failed to set up finishing pass", i)
+		}
 	}
 }

@@ -79,7 +79,7 @@ type Config struct {
 	ToolDiameter            float64 // tool diameter (mm)
 	HelixRampTargetDiameter float64 // target helix-entry diameter (mm); 0 → tool diameter
 	HelixRampMinDiameter    float64 // minimum helix-entry diameter (mm); 0 → toolDiameter/8
-	StepOverFactor          float64 // target radial engagement as a fraction of the tool radius
+	StepOverFactor          float64 // target radial engagement as a fraction of the tool diameter (0.1..0.9)
 	Tolerance               float64 // step resolution (mm-ish); clamped to [0.01, 1.0]
 	StockToLeave            float64 // offset left on the region walls (mm)
 	ForceInsideOut          bool    // clear from the inside outward

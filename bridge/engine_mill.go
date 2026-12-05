@@ -118,16 +118,42 @@ func (e *Engine) buildProfileJob(bodyIndex int) (*Job, geom2d.Polygon, error) {
 		StepDown: cut.StepDown,
 		Boundary: contours[0],
 	}}
-	for i, hole := range contours[1:] {
-		job.Operations = append(job.Operations, &ProfileOp{
-			OpBase:   e.millEnvelope(fmt.Sprintf("Profile hole %d", i+1), stock),
-			Side:     "inside",
-			Climb:    true,
-			StepDown: cut.StepDown,
-			Boundary: hole,
-		})
+	holeIdx, bossIdx := 0, 0
+	for i := 1; i < len(contours); i++ {
+		if contourNestingDepth(i, contours)%2 == 1 {
+			holeIdx++
+			job.Operations = append(job.Operations, &ProfileOp{
+				OpBase:   e.millEnvelope(fmt.Sprintf("Profile hole %d", holeIdx), stock),
+				Side:     "inside",
+				Climb:    true,
+				StepDown: cut.StepDown,
+				Boundary: contours[i],
+			})
+		} else {
+			bossIdx++
+			job.Operations = append(job.Operations, &ProfileOp{
+				OpBase:   e.millEnvelope(fmt.Sprintf("Profile %d", bossIdx+1), stock),
+				Side:     "outside",
+				Climb:    true,
+				StepDown: cut.StepDown,
+				Boundary: contours[i],
+			})
+		}
 	}
 	return job, contours[0], nil
+}
+
+// contourNestingDepth counts how many other contours strictly contain contours[idx][0], so odd
+// depth = inner hole (SideInside) and even depth = outer boss (SideOutside) (#146).
+func contourNestingDepth(idx int, contours []geom2d.Polygon) int {
+	pt := contours[idx][0]
+	depth := 0
+	for j, other := range contours {
+		if j != idx && other.Contains(pt) {
+			depth++
+		}
+	}
+	return depth
 }
 
 // buildPocketJob assembles an area-clearing pocket job over the body's silhouette region, routing

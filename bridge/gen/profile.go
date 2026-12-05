@@ -62,7 +62,7 @@ func GenerateProfile(boundary geom2d.Polygon, levels []float64, feeds Feeds, p P
 			if err != nil {
 				continue // a roughing pass that collapses (inside, too small) is simply skipped
 			}
-			cmds = append(cmds, walkLoop(orient(path, p.Climb), z, feeds)...)
+			cmds = append(cmds, walkLoop(orientForSide(path, p.Climb, p.Side), z, feeds)...)
 		}
 	}
 	return cmds, nil
@@ -103,4 +103,17 @@ func compensate(boundary geom2d.Polygon, p ProfileParams) (geom2d.Polygon, error
 			p.Side, p.ToolRadius, p.OffsetExtra)
 	}
 	return path, nil
+}
+
+// GenerateOpenPath follows an open polyline on the tool centre at each depth level without
+// closing the final point back to the start — used by open-stroke engraving (#148).
+func GenerateOpenPath(path []geom2d.Point2, levels []float64, feeds Feeds) ([]gcode.Command, error) {
+	if len(path) < 2 {
+		return nil, fmt.Errorf("open path needs at least 2 points, got %d", len(path))
+	}
+	var cmds []gcode.Command
+	for _, z := range levels {
+		cmds = append(cmds, walkOpenPath(path, z, feeds)...)
+	}
+	return cmds, nil
 }

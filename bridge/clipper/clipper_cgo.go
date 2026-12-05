@@ -9,7 +9,7 @@ package clipper
 // sources, so LDFLAGS need not name it (libstdc++ on Linux/MinGW, libc++ on macOS) — keeping
 // the build portable across the CI matrix. -DNDEBUG compiles out the library's asserts so a
 // degenerate input degrades gracefully instead of abort()ing the host process.
-#cgo CXXFLAGS: -std=c++14 -O2 -DNDEBUG
+#cgo CXXFLAGS: -std=c++17 -O2 -DNDEBUG -DUSINGZ -I${SRCDIR}/include
 #include <stdlib.h>
 #include "wrapper.h"
 */
@@ -23,8 +23,18 @@ import (
 // Boolean clips subjects against clips with the given operation and fill rule. subjClosed treats
 // the subjects as closed polygons (the usual case); returnOpen asks for the open paths the
 // boolean produced (used to clip an open toolpath against a region) instead of the closed
-// solution. Backed by the vendored Clipper engine.
+// solution. Backed by the vendored Clipper2 engine (#145).
 func Boolean(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clips Paths, returnOpen bool) (Paths, error) {
+	return booleanWithZ(clip, fill, subjects, subjClosed, clips, returnOpen, 0)
+}
+
+// BooleanPropagateZ1 clips subjects against clips like Boolean, additionally propagating Z=1 onto
+// any newly created intersection vertex incident to a Z=1 edge (#145).
+func BooleanPropagateZ1(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clips Paths, returnOpen bool) (Paths, error) {
+	return booleanWithZ(clip, fill, subjects, subjClosed, clips, returnOpen, 1)
+}
+
+func booleanWithZ(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clips Paths, returnOpen bool, zMode int) (Paths, error) {
 	subjCoords, subjCounts := flatten(subjects)
 	clipCoords, clipCounts := flatten(clips)
 	var outCounts *C.int
@@ -33,7 +43,7 @@ func Boolean(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clip
 		C.int(clip), C.int(fill),
 		ptr(subjCoords), ptrI(subjCounts), C.int(len(subjects)), boolToInt(subjClosed),
 		ptr(clipCoords), ptrI(clipCounts), C.int(len(clips)),
-		boolToInt(returnOpen),
+		boolToInt(returnOpen), C.int(zMode),
 		&outCounts, &outCoords)
 	if n < 0 {
 		return nil, fmt.Errorf("clipper: boolean op %d on %d subject / %d clip paths failed", clip, len(subjects), len(clips))
@@ -44,13 +54,23 @@ func Boolean(clip ClipType, fill FillType, subjects Paths, subjClosed bool, clip
 // Offset insets/outsets the paths by delta integer units with the given join/end style.
 // miterLimit and arcTolerance pass through to ClipperOffset (<=0 uses the library defaults).
 func Offset(paths Paths, join JoinType, end EndType, delta, miterLimit, arcTolerance float64) (Paths, error) {
+	return offsetWithZ(paths, join, end, delta, miterLimit, arcTolerance, false)
+}
+
+// OffsetPreserveZ insets/outsets all paths together via Clipper2's ClipperOffset with collinear
+// preservation and Z=1 propagation across offset corners (#145).
+func OffsetPreserveZ(paths Paths, join JoinType, end EndType, delta, miterLimit, arcTolerance float64) (Paths, error) {
+	return offsetWithZ(paths, join, end, delta, miterLimit, arcTolerance, true)
+}
+
+func offsetWithZ(paths Paths, join JoinType, end EndType, delta, miterLimit, arcTolerance float64, preserveZ bool) (Paths, error) {
 	coords, counts := flatten(paths)
 	var outCounts *C.int
 	var outCoords *C.longlong
 	n := C.obk_clipper_offset(
 		ptr(coords), ptrI(counts), C.int(len(paths)),
 		C.int(join), C.int(end), C.double(delta),
-		C.double(miterLimit), C.double(arcTolerance),
+		C.double(miterLimit), C.double(arcTolerance), boolToInt(preserveZ),
 		&outCounts, &outCoords)
 	if n < 0 {
 		return nil, fmt.Errorf("clipper: offset by %g of %d paths failed", delta, len(paths))
@@ -58,7 +78,7 @@ func Offset(paths Paths, join JoinType, end EndType, delta, miterLimit, arcToler
 	return collect(outCounts, outCoords, int(n)), nil
 }
 
-// Simplify resolves self-intersections in the path set (Clipper's SimplifyPolygons).
+// Simplify resolves self-intersections in the path set (Clipper2 Union).
 func Simplify(paths Paths, fill FillType) (Paths, error) {
 	coords, counts := flatten(paths)
 	var outCounts *C.int
@@ -70,17 +90,38 @@ func Simplify(paths Paths, fill FillType) (Paths, error) {
 	return collect(outCounts, outCoords, int(n)), nil
 }
 
-// PathIntersectArea intersects one open subject path with the closed-area set obj, returning the
-// open sub-paths of subject that lie inside the area, each keeping subject's traversal direction.
-// It is the open-toolpath-clipped-by-region primitive the adaptive engagement search uses; the
-// direction preservation and seam rejoin happen inside the engine (via its order/Z field).
+// SimplifyPath simplifies a single open or closed polyline via Clipper2 SimplifyPath without
+// closing open paths (#145).
+func SimplifyPath(path Path, epsilon float64, isClosed bool) (Path, error) {
+	coords, _ := flatten(Paths{path})
+	var outCounts *C.int
+	var outCoords *C.longlong
+	n := C.obk_clipper_simplify_path(ptr(coords), C.int(len(path)), C.double(epsilon), boolToInt(isClosed), &outCounts, &outCoords)
+	if n < 0 {
+		return nil, fmt.Errorf("clipper: simplify path of %d points failed", len(path))
+	}
+	res := collect(outCounts, outCoords, int(n))
+	if len(res) == 0 {
+		return nil, nil
+	}
+	return res[0], nil
+}
+
+// PathIntersectArea intersects one closed subject ring with the closed-area set obj, returning
+// the open sub-paths that lie inside the area while preserving traversal direction and rejoining
+// the closing seam.
 func PathIntersectArea(subject Path, obj Paths) (Paths, error) {
+	return PathIntersectAreaMode(subject, obj, true)
+}
+
+// PathIntersectAreaMode intersects one open or closed subject path with obj (#145).
+func PathIntersectAreaMode(subject Path, obj Paths, isClosed bool) (Paths, error) {
 	subjCoords, _ := flatten(Paths{subject})
 	objCoords, objCounts := flatten(obj)
 	var outCounts *C.int
 	var outCoords *C.longlong
 	n := C.obk_clipper_path_intersect_area(
-		ptr(subjCoords), C.int(len(subject)),
+		ptr(subjCoords), C.int(len(subject)), boolToInt(isClosed),
 		ptr(objCoords), ptrI(objCounts), C.int(len(obj)),
 		&outCounts, &outCoords)
 	if n < 0 {

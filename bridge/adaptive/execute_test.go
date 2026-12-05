@@ -88,11 +88,10 @@ func TestFixOrientationMakesExteriorPositive(t *testing.T) {
 	}
 }
 
-func TestPerCurveOffsetShrinksExterior(t *testing.T) {
-	sq := clipper.Path{{X: 0, Y: 0}, {X: 1000, Y: 0}, {X: 1000, Y: 1000}, {X: 0, Y: 1000}}
+func TestOffsetPreserveZShrinksExterior(t *testing.T) {
+	sq := clipper.Path{{X: 0, Y: 0, Z: 1}, {X: 1000, Y: 0, Z: 1}, {X: 1000, Y: 1000, Z: 1}, {X: 0, Y: 1000, Z: 1}}
 	paths := clipper.Paths{sq}
-	// delta -100 with exterior direction +1 shrinks the square.
-	out, err := perCurveOffset(paths, paths, -100, false, false)
+	out, err := clipper.OffsetPreserveZ(paths, clipper.Round, clipper.ClosedPolygon, -100, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +102,10 @@ func TestPerCurveOffsetShrinksExterior(t *testing.T) {
 	after := clipper.Area(out[0])
 	if after >= before || after <= 0 {
 		t.Fatalf("exterior offset should shrink the area: before %g after %g", before, after)
+	}
+	for _, pt := range out[0] {
+		if pt.Z != 1 {
+			t.Fatalf("OffsetPreserveZ lost Z=1 tag on %+v", pt)
+		}
 	}
 }

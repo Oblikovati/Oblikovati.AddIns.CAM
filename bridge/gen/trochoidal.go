@@ -37,11 +37,17 @@ func GenerateTrochoidal(boundary geom2d.Polygon, levels []float64, feeds Feeds, 
 	if len(boundary) < 3 {
 		return nil, fmt.Errorf("trochoidal boundary needs at least 3 points, got %d", len(boundary))
 	}
-	centerPath, err := compensate(boundary, ProfileParams{ToolRadius: nonNeg(p.ToolRadius), Side: p.Side})
+	// Offset by ToolRadius + LoopRadius on outside/inside so the orbiting cutter envelope stays
+	// clear of the finished boundary instead of gouging by LoopRadius (#148).
+	extra := p.LoopRadius
+	if p.Side == SideOn {
+		extra = 0
+	}
+	centerPath, err := compensate(boundary, ProfileParams{ToolRadius: nonNeg(p.ToolRadius), OffsetExtra: extra, Side: p.Side})
 	if err != nil {
 		return nil, err
 	}
-	centers := resampleClosed(orient(centerPath, p.Climb), p.Advance)
+	centers := resampleClosed(orientForSide(centerPath, p.Climb, p.Side), p.Advance)
 	if len(centers) == 0 {
 		return nil, fmt.Errorf("trochoidal path has no loop centres (advance %g too large)", p.Advance)
 	}

@@ -40,21 +40,53 @@ func TestChamferDepthFromAngle(t *testing.T) {
 	}
 }
 
-// TestChamferOffsetSide checks the tip path is the boundary grown outward by the width on an
-// outside edge (so the flank bevels the outer top edge).
+// TestChamferOffsetSide checks the V-bit tip-path offset geometry: a sharp tip (TipDiameter=0,
+// ExtraDepth=0) rides on the edge (area 100) at Z=-Width/tan(α); adding ExtraDepth or TipDiameter
+// shifts the tip outward by TipDiameter/2 + ExtraDepth·tan(α) so the flank still bevels the edge
+// to the requested width (#148).
 func TestChamferOffsetSide(t *testing.T) {
-	cmds, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{Width: 1, Side: SideOutside, Climb: true})
+	sharp, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{Width: 1, Side: SideOutside, Climb: true})
 	if err != nil {
-		t.Fatalf("GenerateChamfer: %v", err)
+		t.Fatalf("GenerateChamfer sharp: %v", err)
 	}
-	// 10×10 grown by 1 on every side → 12×12 = 144.
-	if a := cutPolygon(cmds).Area(); !approx(a, 144) {
-		t.Errorf("outside chamfer tip-path area = %g, want 144 (12×12)", a)
+	if a := cutPolygon(sharp).Area(); !approx(a, 100) {
+		t.Errorf("sharp outside chamfer tip-path area = %g, want 100 (10×10)", a)
+	}
+	if z, ok := cutZ(sharp); !ok || !approx(z, -1) {
+		t.Errorf("sharp chamfer depth = %g, want -1", z)
+	}
+
+	// ExtraDepth=0.5 on a 90° bit shifts the tip outward by 0.5 per side (11×11 = 121) and lowers Z to -1.5.
+	extra, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{
+		Width: 1, ToolAngleDeg: 90, ExtraDepth: 0.5, Side: SideOutside, Climb: true,
+	})
+	if err != nil {
+		t.Fatalf("GenerateChamfer extra depth: %v", err)
+	}
+	if a := cutPolygon(extra).Area(); !approx(a, 121) {
+		t.Errorf("extra-depth chamfer tip-path area = %g, want 121 (11×11)", a)
+	}
+	if z, ok := cutZ(extra); !ok || !approx(z, -1.5) {
+		t.Errorf("extra-depth chamfer depth = %g, want -1.5", z)
+	}
+
+	// Flat TipDiameter=1 with ExtraDepth=0 shifts tip outward by 0.5 per side (11×11 = 121) at Z=-1.
+	flat, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{
+		Width: 1, ToolAngleDeg: 90, TipDiameter: 1, Side: SideOutside, Climb: true,
+	})
+	if err != nil {
+		t.Fatalf("GenerateChamfer flat tip: %v", err)
+	}
+	if a := cutPolygon(flat).Area(); !approx(a, 121) {
+		t.Errorf("flat-tip chamfer tip-path area = %g, want 121 (11×11)", a)
+	}
+	if z, ok := cutZ(flat); !ok || !approx(z, -1) {
+		t.Errorf("flat-tip chamfer depth = %g, want -1", z)
 	}
 }
 
-// TestChamferMultiPass checks flank passes step the bevel from the top edge down to full width:
-// three passes give three loops, the innermost (first, j=1) narrower than the final at-width loop.
+// TestChamferMultiPass checks flank passes step depth progressively from the top edge down to full
+// width: three passes produce three plunges at Z = -1, -2, -3.
 func TestChamferMultiPass(t *testing.T) {
 	cmds, err := GenerateChamfer(square(20), 0, testFeeds, ChamferParams{Width: 3, ToolAngleDeg: 90, Side: SideOutside, Climb: true, Passes: 3})
 	if err != nil {
@@ -63,12 +95,14 @@ func TestChamferMultiPass(t *testing.T) {
 	if got := countPlunges(cmds); got != 3 {
 		t.Errorf("three flank passes → three plunges, got %d", got)
 	}
-	// The first (shallowest) pass offsets by width·1/3 = 1 → 22×22 = 484; the last by 3 → 26×26 = 676.
-	if a := cutPolygon(cmds).Area(); !approx(a, 484) {
-		t.Errorf("first flank pass area = %g, want 484 (22×22)", a)
+	var depths []float64
+	for _, c := range cmds {
+		if z, ok := c.Params["Z"]; ok && c.Name == "G1" {
+			depths = append(depths, z)
+		}
 	}
-	if a := lastLoopArea(cmds); !approx(a, 676) {
-		t.Errorf("final flank pass area = %g, want 676 (26×26, the full chamfer)", a)
+	if len(depths) != 3 || !approx(depths[0], -1) || !approx(depths[1], -2) || !approx(depths[2], -3) {
+		t.Errorf("multi-pass depths = %v, want [-1 -2 -3]", depths)
 	}
 	// One pass is byte-identical to the plain single chamfer.
 	single, _ := GenerateChamfer(square(20), 0, testFeeds, ChamferParams{Width: 3, ToolAngleDeg: 90, Side: SideOutside, Climb: true})
@@ -109,5 +143,8 @@ func TestChamferErrors(t *testing.T) {
 	}
 	if _, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{Width: 6, Side: SideInside}); err == nil {
 		t.Error("an inside chamfer wider than the feature must error")
+	}
+	if _, err := GenerateChamfer(square(10), 0, testFeeds, ChamferParams{Width: 1, ToolAngleDeg: 180, Side: SideOutside}); err == nil {
+		t.Error("a flat 180° tool angle must error")
 	}
 }

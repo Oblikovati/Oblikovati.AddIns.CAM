@@ -35,15 +35,27 @@ func (rp *regionProcessor) process(stockInputPaths, finishingPaths clipper.Paths
 	return rp.finalizeClearedArea()
 }
 
-// finishingPass cuts the thin finishing allowance along the walls: it retargets the tool bound to
-// the finishing paths, then repeatedly takes the finishing path closest to the tool, skips any that
-// lie outside the stock, links to it and cuts it, folding it into the cleared area. Finally it sets
-// the region's return-motion type from whether the tool can rapid back to the entry over cleared
-// stock. Exact port of the finishing-pass block of ProcessPolyNode.
+// finishingPass cuts the thin finishing allowance along the walls: it splits finishingPaths by Z=1
+// into closed loops and open wall runs, expands the stock by toolRadius for air-cut filtering,
+// links to and cuts each segment, and sets the region's return-motion type (#149).
 func (rp *regionProcessor) finishingPass(stockInputPaths, finishingPaths clipper.Paths) error {
+	closedFin, openFin := splitFinishingByZ1(finishingPaths)
+	if len(closedFin) == 0 && len(openFin) == 0 {
+		return rp.setReturnMotion()
+	}
 	rp.toolBoundPaths = finishingToolBound(finishingPaths)
+	if len(rp.toolBoundPaths) == 0 {
+		rp.output.FailedToSetUpFinishingPass = true
+		return rp.setReturnMotion()
+	}
+	stockCheck := stockInputPaths
+	if len(stockInputPaths) > 0 {
+		if expanded, err := clipper.Offset(stockInputPaths, clipper.Round, clipper.ClosedPolygon, float64(rp.s.toolRadiusScaled), 0, 0); err == nil && len(expanded) > 0 {
+			stockCheck = expanded
+		}
+	}
 
-	remaining := finishingPaths
+	remaining := closedFin
 	for len(remaining) > 0 {
 		var finShifted clipper.Path
 		var ok bool
@@ -51,14 +63,26 @@ func (rp *regionProcessor) finishingPass(stockInputPaths, finishingPaths clipper
 		if !ok {
 			break
 		}
-		if len(finShifted) == 0 || allPointsOutsideStock(finShifted, stockInputPaths) {
+		if len(finShifted) == 0 || allPointsOutsideStock(finShifted, stockCheck) {
 			continue
 		}
-		if err := rp.cutFinishingPath(finShifted); err != nil {
+		if err := rp.cutFinishingPath(finShifted, true); err != nil {
 			return err
 		}
 	}
+	for _, seg := range openFin {
+		if len(seg) < 2 || allPointsOutsideStock(seg, stockCheck) {
+			continue
+		}
+		if err := rp.cutFinishingPath(seg, false); err != nil {
+			return err
+		}
+	}
+	return rp.setReturnMotion()
+}
 
+// setReturnMotion records whether the tool can rapid back to the entry point over cleared stock.
+func (rp *regionProcessor) setReturnMotion() error {
 	returnPath := clipper.Path{rp.toolPos, rp.entryPoint}
 	clear, err := rp.isClearPath(returnPath, rp.cleared, 0)
 	if err != nil {
@@ -70,6 +94,61 @@ func (rp *regionProcessor) finishingPass(stockInputPaths, finishingPaths clipper
 		rp.output.ReturnMotion = MotionLinkNotClear
 	}
 	return nil
+}
+
+// splitFinishingByZ1 separates finishing contours into full Z=1 closed loops and partial Z=1 open
+// wall runs, dropping Z=0 stock-overshoot boundaries (#149).
+func splitFinishingByZ1(paths clipper.Paths) (closed, open clipper.Paths) {
+	for _, fp := range paths {
+		if len(fp) < 2 {
+			continue
+		}
+		z1Count := 0
+		for _, pt := range fp {
+			if pt.Z == 1 {
+				z1Count++
+			}
+		}
+		if z1Count == 0 {
+			continue
+		}
+		if z1Count == len(fp) {
+			closed = append(closed, fp)
+			continue
+		}
+		open = append(open, extractZ1Runs(fp)...)
+	}
+	return closed, open
+}
+
+// extractZ1Runs returns maximal contiguous Z=1 point runs from a mixed Z=0/Z=1 closed loop.
+func extractZ1Runs(fp clipper.Path) clipper.Paths {
+	n := len(fp)
+	// Start right after a Z=0 vertex so no Z=1 run wraps across index 0.
+	start := 0
+	for i := 0; i < n; i++ {
+		if fp[i].Z != 1 {
+			start = (i + 1) % n
+			break
+		}
+	}
+	var runs clipper.Paths
+	var cur clipper.Path
+	for i := 0; i < n; i++ {
+		pt := fp[(start+i)%n]
+		if pt.Z == 1 {
+			cur = append(cur, pt)
+			continue
+		}
+		if len(cur) >= 2 {
+			runs = append(runs, cur)
+		}
+		cur = nil
+	}
+	if len(cur) >= 2 {
+		runs = append(runs, cur)
+	}
+	return runs
 }
 
 // finishingToolBound rebuilds the tool-bound paths around the finishing paths: each finishing path
@@ -112,16 +191,23 @@ func allPointsOutsideStock(path clipper.Path, stockInputPaths clipper.Paths) boo
 	return true
 }
 
-// cutFinishingPath links to a single finishing path and cuts it: it closes and cleans the path,
-// resolves a lead-in, appends it, and folds it (and its cutting link) into the cleared area. Exact
-// port of the per-finishing-path body.
-func (rp *regionProcessor) cutFinishingPath(finShifted clipper.Path) error {
-	finShifted = append(finShifted, finShifted[0]) // close
-	finCleaned := cleanPath(finShifted, cleanPathTolerance)
-	if math.Sqrt(distanceSqrd(finCleaned[0], finCleaned[len(finCleaned)-1])) < cleanPathTolerance {
-		finCleaned = finCleaned[:len(finCleaned)-1]
+// cutFinishingPath links to a single finishing path and cuts it: it optionally closes and cleans
+// the path, resolves a lead-in, appends it, and folds it (and its cutting link) into the cleared
+// area. Open Z=1 runs are never closed back to their start (#149).
+func (rp *regionProcessor) cutFinishingPath(finShifted clipper.Path, closed bool) error {
+	if closed {
+		finShifted = append(finShifted, finShifted[0])
 	}
-	finCleaned = append(finCleaned, finCleaned[0]) // ensure closed without ruining the final direction
+	finCleaned := cleanPath(finShifted, cleanPathTolerance)
+	if closed {
+		if len(finCleaned) > 1 && math.Sqrt(distanceSqrd(finCleaned[0], finCleaned[len(finCleaned)-1])) < cleanPathTolerance {
+			finCleaned = finCleaned[:len(finCleaned)-1]
+		}
+		finCleaned = append(finCleaned, finCleaned[0])
+	}
+	if len(finCleaned) < 2 {
+		return nil
+	}
 
 	link, ok, err := rp.findLinkPath(&rp.toolPos, finCleaned[0], getPathDirectionV(finCleaned, 1), rp.cleared, rp.toolBoundPaths)
 	if err != nil {
