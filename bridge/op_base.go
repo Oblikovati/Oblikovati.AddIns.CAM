@@ -78,12 +78,6 @@ type roomAwareDressup interface {
 // calls it from Execute once it has its boundary, before framing.
 func (b *OpBase) setRoom(roomAt func(x, y float64) float64) { b.roomAt = roomAt }
 
-// setBoundaryRoom records wall clearance to a closed boundary (and optional islands), subtracting
-// toolClearance (ToolRadius + FinishAllowance) so helical ramps never gouge walls or islands (#155).
-func (b *OpBase) setBoundaryRoom(boundary geom2d.Polygon) {
-	b.setClearingRoom(boundary, nil, 0)
-}
-
 // setClearingRoom computes available room at (x, y) to the outer boundary and all islands minus
 // toolClearance (#155).
 func (b *OpBase) setClearingRoom(boundary geom2d.Polygon, islands []geom2d.Polygon, toolClearance float64) {

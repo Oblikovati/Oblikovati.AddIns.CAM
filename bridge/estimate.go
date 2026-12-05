@@ -40,9 +40,10 @@ func pathMinutes(path gcode.Path, tc ToolController) float64 {
 	feedPerRev := false
 	minutes := 0.0
 	for _, c := range gcode.ExpandCannedCycles(path).Commands {
-		if c.Name == "G95" {
+		switch c.Name {
+		case "G95":
 			feedPerRev = true
-		} else if c.Name == "G94" {
+		case "G94":
 			feedPerRev = false
 		}
 		nx, ny, nz, moved := nextPosition(c, px, py, pz)
