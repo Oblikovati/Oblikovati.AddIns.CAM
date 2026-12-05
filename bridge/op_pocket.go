@@ -56,6 +56,6 @@ func (op *PocketOp) Execute(job *Job) (gcode.Path, error) {
 	if err != nil {
 		return gcode.Path{}, fmt.Errorf("pocket operation %q: %w", op.OpLabel, err)
 	}
-	op.setBoundaryRoom(op.Boundary) // a helical-ramp dressup keeps its entry circle inside the pocket
+	op.setClearingRoom(op.Boundary, op.Islands, tc.Tool.Diameter/2+op.FinishAllowance) // keep helical entries clear of walls and islands (#155)
 	return op.frame(cmds), nil
 }

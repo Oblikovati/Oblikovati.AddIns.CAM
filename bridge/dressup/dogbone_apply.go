@@ -17,7 +17,7 @@ type cutRef struct {
 // kink at every corner, and for each corner that turns sharply enough on the selected side it
 // cuts a bone out and back. A zero length returns the path unchanged.
 func ApplyDogbone(path gcode.Path, p DogboneParams) gcode.Path {
-	if p.Length <= 0 {
+	if p.Length <= 0 && p.ToolRadius <= 0 {
 		return path
 	}
 	inserts := planDogbones(path, p)
@@ -35,7 +35,11 @@ func planDogbones(path gcode.Path, p DogboneParams) map[int][]gcode.Command {
 			if !qualifies(k.kink, p) {
 				continue
 			}
-			in, out := generateBone(k.kink, p.Length, boneAngle(p.Style, k.kink))
+			length := adaptiveBoneLength(k.kink, p)
+			if length <= 0 {
+				continue
+			}
+			in, out := generateBone(k.kink, length, boneAngle(p.Style, k.kink))
 			withFeed(&in, k.feed)
 			withFeed(&out, k.feed)
 			inserts[k.cornerIndex] = append(inserts[k.cornerIndex], in, out)
@@ -45,7 +49,7 @@ func planDogbones(path gcode.Path, p DogboneParams) map[int][]gcode.Command {
 }
 
 // cuttingLoops groups consecutive cutting moves (G1/G2/G3 carrying X or Y) into loops,
-// breaking on any rapid (G0). Pure-Z plunges are skipped without breaking a loop.
+// breaking on any rapid (G0), Z change, or canned cycle (#155).
 func cuttingLoops(path gcode.Path) [][]cutRef {
 	var loops [][]cutRef
 	var cur []cutRef
@@ -59,8 +63,11 @@ func cuttingLoops(path gcode.Path) [][]cutRef {
 	}
 	for i, c := range path.Commands {
 		nx, ny, nz, hasXY := endpoint(c, px, py, pz)
-		if c.Name == "G0" {
+		isCut := c.Name == "G1" || c.Name == "G2" || c.Name == "G3"
+		if !isCut {
 			flush()
+		} else if nz != pz && !hasXY {
+			flush() // pure-Z plunge separates depth levels (#155)
 		} else if hasXY && posKnown {
 			cur = append(cur, cutRef{index: i, mv: moveOf(c, px, py, nx, ny), feed: c.Params["F"]})
 		}

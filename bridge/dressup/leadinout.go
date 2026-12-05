@@ -98,7 +98,7 @@ func leadInPlunge(out *gcode.Path, cmds []gcode.Command, plungeIdx int, px, py f
 		cx, cy, cz = nx, ny, nz
 	}
 	if haveLast {
-		outX, outY := leadArcStart(cx, cy, lastDX, lastDY, side, radius) // exit arc mirrors the entry
+		outX, outY := leadArcEnd(cx, cy, lastDX, lastDY, side, radius) // 90° forward exit arc (#155)
 		out.Commands = append(out.Commands, leadArc(cx, cy, outX, outY, lastDX, lastDY, cz, side, radius, feed, false))
 		cx, cy = outX, outY
 	}
@@ -137,14 +137,20 @@ func relocateRapid(out *gcode.Path, idx int, x, y float64) {
 	out.Commands[idx] = gcode.NewCommand(c.Name, params)
 }
 
-// leadArcStart returns the point a quarter lead arc starts from to reach (x,y) tangentially in
-// direction (dx,dy): the arc centre sits perpendicular (to the chosen side) at the radius, and
-// the start is a further quarter turn back. The same geometry, run forward, places the lead-out
-// exit point.
+// leadArcStart returns the point a quarter lead-in arc starts from to reach (x,y) tangentially in
+// direction (dx,dy): centre at +n*r, start a quarter turn back (-d*r).
 func leadArcStart(x, y, dx, dy, side, radius float64) (sx, sy float64) {
 	nx, ny := side*-dy, side*dx // unit normal to the travel direction on the chosen side
 	cx, cy := x+nx*radius, y+ny*radius
 	return cx - dx*radius, cy - dy*radius
+}
+
+// leadArcEnd returns the point a quarter lead-out arc ends at when leaving (x,y) tangentially in
+// direction (dx,dy): centre at +n*r, exit a quarter turn forward (+d*r) (sweeping 90°, not 270°) (#155).
+func leadArcEnd(x, y, dx, dy, side, radius float64) (ex, ey float64) {
+	nx, ny := side*-dy, side*dx
+	cx, cy := x+nx*radius, y+ny*radius
+	return cx + dx*radius, cy + dy*radius
 }
 
 // leadArc builds the quarter-circle G2/G3 lead move. For a lead-in (entering=true) it runs from

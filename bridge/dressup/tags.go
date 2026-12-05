@@ -17,35 +17,59 @@ import (
 // cutting arc-length, each Width long, lifting the tool Height above the cut so a bridge of
 // material is left holding the part to the stock.
 type TagParams struct {
-	Count  int     // number of tabs around the contour
-	Width  float64 // tab length along the path (mm)
-	Height float64 // tab height above the cut depth (mm)
+	Count      int     // number of tabs around the contour
+	Width      float64 // finished tab length along the path (mm)
+	Height     float64 // tab height above the deepest cut Z (mm)
+	ToolRadius float64 // cutter radius (mm); widens each tab lift by 2*ToolRadius so the physical tab keeps Width (#155)
 }
 
-// ApplyTags lifts the tool over evenly spaced holding tabs on a profile path. Each cutting
-// segment is split at the tab boundaries (centre ± Width/2) so the lifted bridge is exactly
-// Width long regardless of how the contour is discretised — a tab on a long straight edge is a
-// short bridge, not the whole edge — with the tool ramping up to cut depth + Height at the tab
-// and back down after it. Cutting moves outside any tab are pinned to the cut depth. A zero
-// count or width returns the path unchanged.
+// ApplyTags lifts the tool over evenly spaced holding tabs on a profile path. Tabs are aligned
+// per Z pass (resetting arc-length per pass so upper passes never cut through lower tabs), widened
+// by 2*ToolRadius, only applied to passes below minZ+Height, and bridged with explicit vertical
+// lift/drop moves so tabs are never milled diagonally (#155).
 func ApplyTags(path gcode.Path, p TagParams) gcode.Path {
 	if p.Count <= 0 || p.Width <= 0 {
 		return path
 	}
-	cuts := cuttingMoves(path)
-	if len(cuts) == 0 || cuts[len(cuts)-1].end <= 0 {
+	passes := cuttingPasses(path)
+	if len(passes) == 0 {
 		return path
 	}
-	spans := tabSpans(cuts[len(cuts)-1].end, p.Count, p.Width/2)
-	byIndex := make(map[int]cutMove, len(cuts))
-	for _, m := range cuts {
-		byIndex[m.index] = m
+	minZ := math.Inf(1)
+	for _, pass := range passes {
+		for _, m := range pass {
+			if m.cutZ < minZ {
+				minZ = m.cutZ
+			}
+		}
+	}
+	tabTopZ := minZ + p.Height
+	halfW := p.Width/2 + math.Max(0, p.ToolRadius)
+
+	type movePlan struct {
+		m     cutMove
+		spans []tabSpan
+	}
+	byIndex := make(map[int]movePlan)
+	for _, pass := range passes {
+		if len(pass) == 0 || pass[len(pass)-1].end <= 1e-9 {
+			continue
+		}
+		spans := tabSpans(pass[len(pass)-1].end, p.Count, halfW)
+		for _, m := range pass {
+			if m.cutZ < tabTopZ-1e-9 {
+				byIndex[m.index] = movePlan{m: m, spans: spans}
+			}
+		}
+	}
+	if len(byIndex) == 0 {
+		return path
 	}
 
-	out := make([]gcode.Command, 0, len(path.Commands)+len(spans)*2)
+	out := make([]gcode.Command, 0, len(path.Commands)+len(byIndex)*2)
 	for i, c := range path.Commands {
-		if m, ok := byIndex[i]; ok {
-			out = append(out, splitOverTabs(c, m, spans, p.Height)...)
+		if plan, ok := byIndex[i]; ok {
+			out = append(out, splitOverTabs(c, plan.m, plan.spans, tabTopZ)...)
 		} else {
 			out = append(out, cloneCommand(c))
 		}
@@ -53,11 +77,13 @@ func ApplyTags(path gcode.Path, p TagParams) gcode.Path {
 	return gcode.Path{Commands: out}
 }
 
-// splitOverTabs turns one cutting move into the sub-moves that walk it: the segment is cut at
-// every tab boundary it crosses, and each sub-move ends with its Z set to the cut depth, or the
-// cut depth + height when its midpoint falls inside a tab. A move clear of every tab becomes a
-// single sub-move at the cut depth.
-func splitOverTabs(c gcode.Command, m cutMove, spans []tabSpan, height float64) []gcode.Command {
+// splitOverTabs splits one cutting move at every tab boundary it crosses, emitting explicit
+// vertical lift/drop moves at tab edges so the cutter never ramps diagonally through a tab (#155).
+func splitOverTabs(c gcode.Command, m cutMove, spans []tabSpan, tabTopZ float64) []gcode.Command {
+	length := m.end - m.start
+	if length <= 1e-12 {
+		return []gcode.Command{cloneCommand(c)}
+	}
 	stops := []float64{m.start}
 	for _, s := range spans {
 		stops = appendIfInside(stops, s.lo, m.start, m.end)
@@ -66,19 +92,38 @@ func splitOverTabs(c gcode.Command, m cutMove, spans []tabSpan, height float64) 
 	stops = append(stops, m.end)
 	sort.Float64s(stops)
 
-	length := m.end - m.start
-	moves := make([]gcode.Command, 0, len(stops)-1)
+	moves := make([]gcode.Command, 0, (len(stops)-1)*2)
+	feed, hasF := c.Params["F"]
+	curZ := m.cutZ
 	for k := 1; k < len(stops); k++ {
-		t := (stops[k] - m.start) / length
-		z := m.cutZ
-		if insideTab((stops[k-1]+stops[k])/2, spans) {
-			z += height
+		if stops[k]-stops[k-1] <= 1e-12 {
+			continue
 		}
-		params := map[string]float64{"X": m.sx + (m.ex-m.sx)*t, "Y": m.sy + (m.ey-m.sy)*t, "Z": z}
-		if f, ok := c.Params["F"]; ok {
-			params["F"] = f
+		t := (stops[k] - m.start) / length
+		wantZ := m.cutZ
+		if insideTab((stops[k-1]+stops[k])/2, spans) {
+			wantZ = tabTopZ
+		}
+		if math.Abs(wantZ-curZ) > 1e-9 {
+			zMove := map[string]float64{"Z": wantZ}
+			if hasF {
+				zMove["F"] = feed
+			}
+			moves = append(moves, gcode.NewCommand("G1", zMove))
+			curZ = wantZ
+		}
+		params := map[string]float64{"X": m.sx + (m.ex-m.sx)*t, "Y": m.sy + (m.ey-m.sy)*t, "Z": wantZ}
+		if hasF {
+			params["F"] = feed
 		}
 		moves = append(moves, gcode.NewCommand("G1", params))
+	}
+	if math.Abs(curZ-m.cutZ) > 1e-9 {
+		zMove := map[string]float64{"Z": m.cutZ}
+		if hasF {
+			zMove["F"] = feed
+		}
+		moves = append(moves, gcode.NewCommand("G1", zMove))
 	}
 	return moves
 }
@@ -101,36 +146,53 @@ type cutMove struct {
 	cutZ           float64
 }
 
-// cuttingMoves walks the path tracking the current Z (any move carrying a Z), the XY position
-// (any move carrying X/Y), and the cumulative cutting arc length, returning one record per
-// cutting (G1 with X or Y) move. A pure-Z plunge updates the depth without resetting the position.
-func cuttingMoves(path gcode.Path) []cutMove {
-	var moves []cutMove
+// cuttingPasses groups cutting G1 moves into separate per-Z-level passes (resetting arc length on
+// every rapid or Z change) so tabs align vertically across multi-pass profiles (#155).
+func cuttingPasses(path gcode.Path) [][]cutMove {
+	var passes [][]cutMove
+	var cur []cutMove
 	var curZ, px, py, dist float64
 	posKnown := false
+	flush := func() {
+		if len(cur) > 0 {
+			passes = append(passes, cur)
+			cur = nil
+			dist = 0
+		}
+	}
 	for i, c := range path.Commands {
+		if c.Name == "G0" {
+			flush()
+		}
 		if z, ok := c.Params["Z"]; ok {
+			if len(cur) > 0 && math.Abs(z-curZ) > 1e-9 {
+				flush()
+			}
 			curZ = z
 		}
 		nx, ny := px, py
-		if x, ok := c.Params["X"]; ok {
-			nx = x
-		}
-		y, hasY := c.Params["Y"]
 		_, hasX := c.Params["X"]
+		if hasX {
+			nx = c.Params["X"]
+		}
+		_, hasY := c.Params["Y"]
 		if hasY {
-			ny = y
+			ny = c.Params["Y"]
 		}
 		if c.Name == "G1" && (hasX || hasY) && posKnown {
-			start := dist
-			dist += math.Hypot(nx-px, ny-py)
-			moves = append(moves, cutMove{index: i, start: start, end: dist, sx: px, sy: py, ex: nx, ey: ny, cutZ: curZ})
+			seg := math.Hypot(nx-px, ny-py)
+			if seg > 1e-12 {
+				start := dist
+				dist += seg
+				cur = append(cur, cutMove{index: i, start: start, end: dist, sx: px, sy: py, ex: nx, ey: ny, cutZ: curZ})
+			}
 		}
 		if hasX || hasY {
 			px, py, posKnown = nx, ny, true
 		}
 	}
-	return moves
+	flush()
+	return passes
 }
 
 // tabSpan is a tab's arc-length interval [lo, hi] along the contour.
