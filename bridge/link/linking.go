@@ -59,9 +59,19 @@ func GetLinkingMoves(start, target gcode.Vector3, heights []float64, probe Colli
 		return nil, nil
 	}
 	clearance = clampClearance(clearance)
-	ascending := sortedUnique(heights)
-	for i := range ascending {
-		wire := makeLinkingWire(start, target, ascending[:i+1])
+	floorZ := start.Z
+	if target.Z > floorZ {
+		floorZ = target.Z
+	}
+	// Never try candidate heights below max(start.Z, target.Z) — avoids rapid plunging below target (#156).
+	var filtered []float64
+	for _, h := range sortedUnique(heights) {
+		if h >= floorZ-coincideTol {
+			filtered = append(filtered, h)
+		}
+	}
+	for i := range filtered {
+		wire := makeLinkingWire(start, target, filtered[:i+1])
 		clear, err := travelClearsPart(wire, probe, toolRadius, clearance)
 		if err != nil {
 			return nil, err
@@ -74,9 +84,7 @@ func GetLinkingMoves(start, target gcode.Vector3, heights []float64, probe Colli
 }
 
 // makeLinkingWire builds the link polyline: retract from start up to the top height, traverse to
-// above the target, then plunge down through the intermediate heights to the target. The top height
-// is the last (highest) of the prefix; coincident points are dropped so an equal-depth direct move
-// degenerates to a single horizontal traverse (keep-tool-down). Ports make_linking_wire.
+// above the target, then descend only through intermediate heights strictly above target.Z (#156).
 func makeLinkingWire(start, target gcode.Vector3, heights []float64) []gcode.Vector3 {
 	top := heights[len(heights)-1]
 	p1 := gcode.Vector3{X: start.X, Y: start.Y, Z: top}
@@ -84,9 +92,10 @@ func makeLinkingWire(start, target gcode.Vector3, heights []float64) []gcode.Vec
 	pts := []gcode.Vector3{start}
 	pts = appendDistinct(pts, p1)
 	pts = appendDistinct(pts, p2)
-	// Plunge down through each previously-tried height (highest first), ending at the target depth.
 	for i := len(heights) - 2; i >= 0; i-- {
-		pts = appendDistinct(pts, gcode.Vector3{X: target.X, Y: target.Y, Z: heights[i]})
+		if heights[i] > target.Z+coincideTol {
+			pts = appendDistinct(pts, gcode.Vector3{X: target.X, Y: target.Y, Z: heights[i]})
+		}
 	}
 	pts = appendDistinct(pts, target)
 	return pts
