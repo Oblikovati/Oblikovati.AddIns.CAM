@@ -38,22 +38,37 @@ func NewCommand(name string, params map[string]float64) Command {
 	return Command{Name: name, Params: params}
 }
 
-// ParseCommand parses a single G-code line ("G0 X10 Y20 Z30 F100") into a Command. A
-// line that opens with "(" is treated as a whole-line comment: the entire text becomes
-// the Name and no parameters are extracted.
-// Unparseable address values are skipped rather than erroring — a post never aborts a
-// job on one malformed token.
+// ParseCommand parses a single G-code line into a Command. It handles whole-line "(" and ";"
+// comments, strips inline comments and leading N-sequence numbers (Fanuc/Haas/Heidenhain),
+// splits compact words like "G0X10Y20", and keeps bare modal coordinate lines with Name="" (#158).
 func ParseCommand(line string) Command {
 	s := strings.TrimSpace(line)
 	if s == "" {
 		return NewCommand("", nil)
 	}
-	if strings.HasPrefix(s, "(") {
+	if strings.HasPrefix(s, "(") || strings.HasPrefix(s, ";") {
 		return NewCommand(s, nil)
 	}
-	fields := strings.Fields(s)
-	cmd := NewCommand(fields[0], nil)
-	for _, tok := range fields[1:] {
+	s = stripInlineComments(s)
+	if s == "" {
+		return NewCommand("", nil)
+	}
+	words := splitGCodeWords(s)
+	// Skip leading N-line numbers (e.g. N10 G0 X10).
+	for len(words) > 0 && (words[0][0] == 'N' || words[0][0] == 'n') {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return NewCommand("", nil)
+	}
+	name := ""
+	first := strings.ToUpper(words[0])
+	if len(first) >= 2 && (first[0] == 'G' || first[0] == 'M') {
+		name = first
+		words = words[1:]
+	}
+	cmd := NewCommand(name, nil)
+	for _, tok := range words {
 		if len(tok) < 2 {
 			continue
 		}
@@ -65,6 +80,62 @@ func ParseCommand(line string) Command {
 		cmd.Params[addr] = v
 	}
 	return cmd
+}
+
+// stripInlineComments removes (...) parenthetical comments and trailing ;... comments.
+func stripInlineComments(s string) string {
+	if idx := strings.IndexByte(s, ';'); idx >= 0 {
+		s = s[:idx]
+	}
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				b.WriteByte(s[i])
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// splitGCodeWords splits a G-code line into letter+number words, handling both space-separated
+// ("G0 X10 Y20") and compact ("G0X10Y20") formatting (#158).
+func splitGCodeWords(s string) []string {
+	var words []string
+	start := -1
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isLetter := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+		if isLetter {
+			if start >= 0 {
+				if w := strings.TrimSpace(s[start:i]); w != "" {
+					words = append(words, w)
+				}
+			}
+			start = i
+		} else if ch == ' ' || ch == '\t' {
+			if start >= 0 {
+				if w := strings.TrimSpace(s[start:i]); w != "" {
+					words = append(words, w)
+				}
+				start = -1
+			}
+		}
+	}
+	if start >= 0 {
+		if w := strings.TrimSpace(s[start:]); w != "" {
+			words = append(words, w)
+		}
+	}
+	return words
 }
 
 // gcodeAddressOrder is the canonical address order for ToGCode's debug rendering. It is

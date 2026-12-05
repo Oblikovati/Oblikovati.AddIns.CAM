@@ -50,8 +50,9 @@ func ApplyHelicalRampBounded(path gcode.Path, p HelicalRampParams, roomAt func(x
 			if dx, dy, _, ok := nextCutDir(path.Commands[i+1:], px, py); ok {
 				toZ := c.Params["Z"]
 				pass := p
-				pass.Radius = clampHelixRadius(px, py, dx, dy, p.Radius, roomAt)
-				out.Commands = append(out.Commands, helixMoves(px, py, pz, toZ, dx, dy, feedOf(c), pass)...)
+				r, sign := bestHelixFit(px, py, dx, dy, p.Radius, roomAt)
+				pass.Radius = r
+				out.Commands = append(out.Commands, helixMoves(px, py, pz, toZ, dx, dy, feedOf(c), sign, pass)...)
 				pz = toZ
 				continue
 			}
@@ -64,21 +65,32 @@ func ApplyHelicalRampBounded(path gcode.Path, p HelicalRampParams, roomAt func(x
 	return out
 }
 
-// clampHelixRadius returns the largest radius up to the requested one whose entry-helix disk (a
-// circle of that radius centred one radius along the cut's left normal, per helixMoves) stays
-// within the room reported by roomAt — i.e. roomAt(centre) >= radius. roomAt nil leaves the radius
-// unchanged. The centre moves further from the plunge point as the radius grows, so the fit
-// shrinks monotonically and a bisection on [0, requested] converges on the largest safe radius.
-func clampHelixRadius(px, py, dx, dy, requested float64, roomAt func(x, y float64) float64) float64 {
+// bestHelixFit picks whichever side (left normal +1 or right normal -1) fits the larger safe
+// helix radius up to requested, defaulting to left (+1) when roomAt is nil or tied (#155).
+func bestHelixFit(px, py, dx, dy, requested float64, roomAt func(x, y float64) float64) (float64, float64) {
 	if roomAt == nil {
-		return requested
+		return requested, 1
 	}
-	fits := func(r float64) bool { return roomAt(px-dy*r, py+dx*r) >= r }
+	leftR := clampHelixRadiusSide(px, py, dx, dy, requested, 1, roomAt)
+	if leftR >= requested-1e-6 {
+		return leftR, 1
+	}
+	rightR := clampHelixRadiusSide(px, py, dx, dy, requested, -1, roomAt)
+	if rightR > leftR {
+		return rightR, -1
+	}
+	return leftR, 1
+}
+
+// clampHelixRadiusSide bisects for the largest radius on normal side (+1 left, -1 right) whose
+// circle stays within roomAt(centre) >= r.
+func clampHelixRadiusSide(px, py, dx, dy, requested, side float64, roomAt func(x, y float64) float64) float64 {
+	fits := func(r float64) bool { return roomAt(px-side*dy*r, py+side*dx*r) >= r }
 	if fits(requested) {
 		return requested
 	}
 	lo, hi := 0.0, requested
-	for i := 0; i < 32; i++ { // bisect to the largest radius that still fits
+	for i := 0; i < 32; i++ {
 		mid := (lo + hi) / 2
 		if fits(mid) {
 			lo = mid
@@ -90,10 +102,8 @@ func clampHelixRadius(px, py, dx, dy, requested float64, roomAt func(x, y float6
 }
 
 // helixMoves builds the helical descent from fromZ to toZ on a circle of radius p.Radius whose
-// centre sits one radius to the left of the cut direction (dx,dy), so the plunge point lies on the
-// circle and the helix is tangent to the first cut there. It spirals (CCW) for as many turns as
-// the depth needs at the pitch, descending linearly, and finishes back at the plunge point.
-func helixMoves(px, py, fromZ, toZ, dx, dy, feed float64, p HelicalRampParams) []gcode.Command {
+// centre sits one radius along side*(left normal) of (dx,dy), finishing back at the plunge point.
+func helixMoves(px, py, fromZ, toZ, dx, dy, feed, side float64, p HelicalRampParams) []gcode.Command {
 	depth := fromZ - toZ
 	turns := int(math.Ceil(depth / p.Pitch))
 	if turns < 1 {
@@ -102,20 +112,18 @@ func helixMoves(px, py, fromZ, toZ, dx, dy, feed float64, p HelicalRampParams) [
 	if turns > maxHelixTurns {
 		turns = maxHelixTurns
 	}
-	// Centre one radius along the cut's left normal; the plunge point is then on the circle.
-	cx, cy := px-dy*p.Radius, py+dx*p.Radius
+	cx, cy := px-side*dy*p.Radius, py+side*dx*p.Radius
 	start := math.Atan2(py-cy, px-cx)
 	steps := turns * helixSegmentsPerTurn
-	total := 2 * math.Pi * float64(turns)
+	total := side * 2 * math.Pi * float64(turns)
 
 	cmds := make([]gcode.Command, 0, steps)
 	for k := 1; k <= steps; k++ {
 		frac := float64(k) / float64(steps)
-		ang := start + total*frac // CCW, tangent to (dx,dy) at the plunge point
+		ang := start + total*frac
 		z := fromZ - depth*frac
 		cmds = append(cmds, rampMove(cx+p.Radius*math.Cos(ang), cy+p.Radius*math.Sin(ang), z, feed))
 	}
-	// The last sample lands back on the plunge point (integer turns) at toZ; pin it exactly.
 	cmds = append(cmds, rampMove(px, py, toZ, feed))
 	return cmds
 }

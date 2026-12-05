@@ -63,8 +63,11 @@ func (m move) pathLength() float64 {
 }
 
 // arcAngle returns the opening angle (radians, always positive) the arc subtends, unwinding
-// in its turn direction.
+// in its turn direction. A full 360° circle (begin == end) returns 2π (#155).
 func (m move) arcAngle() float64 {
+	if roughlySame(m.begin, m.end) {
+		return 2 * math.Pi
+	}
 	s0 := angleOf(sub(m.begin, m.center))
 	s1 := angleOf(sub(m.end, m.center))
 	if !m.ccw {

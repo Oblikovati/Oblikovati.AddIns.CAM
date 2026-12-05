@@ -89,9 +89,9 @@ func (e *Engine) finishMillJob(job *Job, boundary geom2d.Polygon, verb string) (
 	_ = e.clearToolpathPreview()
 	lines := countLines(gcodeText)
 	e.mu.Lock()
-	source, estimate := e.sectionSource, e.lastEstimate
+	source, estimate, postName := e.sectionSource, e.lastEstimate, e.postName
 	e.mu.Unlock()
-	summary := fmt.Sprintf("CAM: %s the outline from the %s (%d boundary pts), %d G-code lines (%s).", verb, source, len(boundary), lines, e.postName)
+	summary := fmt.Sprintf("CAM: %s the outline from the %s (%d boundary pts), %d G-code lines (%s).", verb, source, len(boundary), lines, postName)
 	return &JobResult{
 		GCode:            gcodeText,
 		GCodeLines:       lines,

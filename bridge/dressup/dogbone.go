@@ -23,10 +23,30 @@ const (
 // below which a corner is too shallow to bother relieving; Side selects which corners get
 // bones — "left" (inside of a CCW loop), "right", or "both".
 type DogboneParams struct {
-	Style    string
-	Length   float64
-	MinAngle float64
-	Side     string
+	Style      string
+	Length     float64 // fixed bone reach (mm); <=0 derives adaptive reach from ToolRadius & corner angle (#155)
+	ToolRadius float64 // cutter radius (mm) for adaptive relief length R*(1/cos(defl/2)-1) (#155)
+	MinAngle   float64
+	Side       string
+}
+
+// adaptiveBoneLength returns the bone reach for kink k: fixed Length when >0, else adaptive
+// R*(1/cos(|defl|/2)-1) for dogbone style or R for T-bone styles (#155).
+func adaptiveBoneLength(k kink, p DogboneParams) float64 {
+	if p.Length > 0 {
+		return p.Length
+	}
+	if p.ToolRadius <= 0 {
+		return 0
+	}
+	if p.Style != "" && p.Style != StyleDogbone {
+		return p.ToolRadius
+	}
+	c := math.Cos(math.Abs(k.defl) / 2)
+	if c < 0.25 {
+		return 2 * p.ToolRadius
+	}
+	return p.ToolRadius * (1/c - 1)
 }
 
 // Dogbone side selectors.

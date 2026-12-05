@@ -74,9 +74,13 @@ func ObkAddInActivate(call C.ObkHostCall, freeFn C.ObkHostFree) C.int {
 //export ObkAddInDeactivate
 func ObkAddInDeactivate() C.int {
 	mu.Lock()
-	defer mu.Unlock()
+	eng := engine
 	engine = nil
 	hostCall, hostFree = nil, nil
+	mu.Unlock()
+	if eng != nil {
+		eng.Shutdown()
+	}
 	return C.OBK_OK
 }
 

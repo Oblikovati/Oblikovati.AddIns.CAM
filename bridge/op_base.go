@@ -78,11 +78,23 @@ type roomAwareDressup interface {
 // calls it from Execute once it has its boundary, before framing.
 func (b *OpBase) setRoom(roomAt func(x, y float64) float64) { b.roomAt = roomAt }
 
-// setBoundaryRoom is the common case of setRoom: the wall clearance is the distance to a closed
-// region boundary, so a clearing op (pocket, adaptive) can keep helical entries inside it.
-func (b *OpBase) setBoundaryRoom(boundary geom2d.Polygon) {
+// setClearingRoom computes available room at (x, y) to the outer boundary and all islands minus
+// toolClearance (#155).
+func (b *OpBase) setClearingRoom(boundary geom2d.Polygon, islands []geom2d.Polygon, toolClearance float64) {
 	b.setRoom(func(x, y float64) float64 {
-		return geom2d.DistanceToBoundary(geom2d.Point2{X: x, Y: y}, boundary)
+		pt := geom2d.Point2{X: x, Y: y}
+		d := geom2d.DistanceToBoundary(pt, boundary)
+		for _, isl := range islands {
+			if len(isl) >= 3 {
+				if di := geom2d.DistanceToBoundary(pt, isl); di < d {
+					d = di
+				}
+			}
+		}
+		if d <= toolClearance {
+			return 0
+		}
+		return d - toolClearance
 	})
 }
 

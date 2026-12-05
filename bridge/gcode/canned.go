@@ -22,7 +22,7 @@ var cannedCycles = map[string]bool{
 // resolving the modal state (active cycle, R plane, hole depth, G98/G99 retract). Non-cycle commands
 // pass through unchanged.
 func ExpandCannedCycles(path Path) Path {
-	st := &cycleState{}
+	st := &cycleState{retractToInitial: true} // G98 default per ISO 6983 (#158)
 	out := make([]Command, 0, len(path.Commands))
 	for _, c := range path.Commands {
 		out = st.step(c, out)
@@ -60,7 +60,11 @@ func (st *cycleState) step(c Command, out []Command) []Command {
 		return append(out, c)
 	default:
 		st.track(c)
-		st.active = ""
+		// Only cancel modal canned cycles on explicit non-cycle motion (G0/G1/G2/G3), not comments or M-codes (#158).
+		if c.Name == "G0" || c.Name == "G00" || c.Name == "G1" || c.Name == "G01" ||
+			c.Name == "G2" || c.Name == "G02" || c.Name == "G3" || c.Name == "G03" {
+			st.active = ""
+		}
 		return append(out, c)
 	}
 }
@@ -99,6 +103,12 @@ func (st *cycleState) emitCycle(c Command, out []Command) []Command {
 		out = append(st.emitPecks(out), rapid("Z", retract))
 	case st.isTap():
 		out = st.emitTap(out, retract)
+	case st.active == "G85":
+		// G85 boring/reaming feeds back out to R before any clearance retract (#158).
+		out = append(out, rapid("Z", st.r), feed("Z", st.bottom), feed("Z", st.r))
+		if retract > st.r {
+			out = append(out, rapid("Z", retract))
+		}
 	default:
 		out = append(out, rapid("Z", st.r), feed("Z", st.bottom), rapid("Z", retract))
 	}

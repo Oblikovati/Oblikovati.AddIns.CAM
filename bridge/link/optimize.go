@@ -34,14 +34,15 @@ func OptimizeRetracts(path gcode.Path, safeZ, clearanceZ float64, probe Collisio
 			continue
 		}
 		before, end, j := scanRapidRun(cmds, i, pos)
-		if lastMotionWasCut && nextMotionIsCut(cmds, j) {
+		// Preserve multi-segment curved stay-down links (e.g. AdaptiveOp MotionLinkClear) (#156).
+		if lastMotionWasCut && nextMotionIsCut(cmds, j) && !isMultiWaypointStayDown(cmds[i:j]) {
 			linked, err := relinkRun(before, end, cmds[i:j], safeZ, clearanceZ, probe, toolRadius, clearance)
 			if err != nil {
 				return path, err
 			}
 			out = append(out, linked...)
 		} else {
-			out = append(out, cmds[i:j]...) // leading/trailing rapid — not a between-cut link
+			out = append(out, cmds[i:j]...) // leading/trailing rapid or curved stay-down link
 		}
 		lastMotionWasCut = false
 		pos, i = end, j
@@ -76,29 +77,77 @@ func scanRapidRun(cmds []gcode.Command, i int, pos gcode.Vector3) (before, end g
 	return before, end, j
 }
 
-// nextMotionIsCut reports whether the next motion command at or after index j is a cut, skipping
-// comments and non-motion words (M-codes, spindle, etc.) — so a comment between the retract and the
-// next cut does not hide the link.
+// isMultiWaypointStayDown reports whether a rapid run contains 2+ XY moves (a precomputed
+// collision-free curved link such as AdaptiveOp MotionLinkClear that must not be collapsed into
+// a straight line across stock/islands) (#156).
+func isMultiWaypointStayDown(run []gcode.Command) bool {
+	xyMoves := 0
+	for _, c := range run {
+		_, hasX := c.Params["X"]
+		_, hasY := c.Params["Y"]
+		if hasX || hasY {
+			xyMoves++
+			if xyMoves >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nextMotionIsCut reports whether the next motion command at or after index j is a cut, stopping
+// at safety barriers (tool changes, stops, work-offset changes, canned cycles) (#156).
 func nextMotionIsCut(cmds []gcode.Command, j int) bool {
 	for ; j < len(cmds); j++ {
 		if isCut(cmds[j]) {
 			return true
 		}
-		if isRapid(cmds[j]) {
+		if isRapid(cmds[j]) || isLinkBarrier(cmds[j]) {
 			return false
 		}
 	}
 	return false
 }
 
-// applyMove advances a position by a command's present X/Y/Z params (G-code is modal: an absent
-// axis keeps its previous value).
+// isLinkBarrier reports whether c is a program/tool/fixture/cycle barrier across which retracts
+// must never be lowered (#156).
+func isLinkBarrier(c gcode.Command) bool {
+	n := strings.ToUpper(strings.TrimSpace(c.Name))
+	if isCannedCycleName(n) {
+		return true
+	}
+	switch n {
+	case "M0", "M00", "M1", "M01", "M5", "M05", "M6", "M06",
+		"G54", "G55", "G56", "G57", "G58", "G59":
+		return true
+	}
+	return false
+}
+
+// isCannedCycleName reports whether a normalized G-code name is a drilling/tapping canned cycle.
+func isCannedCycleName(n string) bool {
+	switch n {
+	case "G73", "G74", "G81", "G82", "G83", "G84", "G85", "G86", "G87", "G88", "G89":
+		return true
+	}
+	return false
+}
+
+// applyMove advances a position by a command's present X/Y/Z params. For canned cycles, Z is
+// the hole bottom while the tool retracts back to R (or stays at initial Z), so pos.Z is updated
+// to R rather than hole bottom Z (#156).
 func applyMove(pos gcode.Vector3, c gcode.Command) gcode.Vector3 {
 	if v, ok := c.Params["X"]; ok {
 		pos.X = v
 	}
 	if v, ok := c.Params["Y"]; ok {
 		pos.Y = v
+	}
+	if isCannedCycleName(strings.ToUpper(strings.TrimSpace(c.Name))) {
+		if r, ok := c.Params["R"]; ok {
+			pos.Z = r
+		}
+		return pos
 	}
 	if v, ok := c.Params["Z"]; ok {
 		pos.Z = v
