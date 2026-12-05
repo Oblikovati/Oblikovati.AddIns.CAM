@@ -106,7 +106,7 @@ func (t threadState) allPasses(topZ, bottomZ float64, turns, passes int) []gcode
 	threadDepth := 0.6134 * t.pitch // standard ISO 60° thread height
 	for pass := 1; pass <= passes; pass++ {
 		rem := float64(passes-pass) / float64(passes) * threadDepth
-		passOrbit := t.orbit
+		var passOrbit float64
 		if t.internal {
 			passOrbit = math.Max(t.orbit-rem, t.orbit*0.5)
 		} else {
