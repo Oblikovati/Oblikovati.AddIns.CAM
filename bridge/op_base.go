@@ -59,7 +59,8 @@ type OpBase struct {
 	PauseAfter      bool    // emit an optional stop (M1) after this operation, e.g. to inspect
 	FeedScale       float64 // multiplier on the tool's cutting/plunge feed for this op (e.g. 0.5 for a finishing pass); 0 → full feed
 
-	Dressups []Dressup // toolpath post-processes applied after framing (tabs, dogbone, …)
+	Dressups  []Dressup  // toolpath post-processes applied after framing (tabs, dogbone, …)
+	Workplane *Workplane // optional 3+2 indexed workplane (nil → WorldWorkplane) (#159)
 
 	// roomAt, when set by an op that knows its driving region, reports the distance from a point to
 	// the nearest wall so room-aware dressups (e.g. the helical ramp) can keep their geometry inside
