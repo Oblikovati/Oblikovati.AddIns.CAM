@@ -35,7 +35,7 @@ func (e *Engine) RunWaterlineJobOnHost(bodyIndex int) (*JobResult, error) {
 		stepOver = math.Max(0.25, cut.StepOver*diameter)
 	}
 	stepDown := levelSpacing(cut, waterStepDown)
-	levels, err := e.waterlineLevels(diameter, stock, tris, stepOver, stepDown)
+	levels, err := e.waterlineLevels(job.Tools[toolIdx].Tool, stock, tris, stepOver, stepDown)
 	if err != nil {
 		return nil, err
 	}
@@ -51,8 +51,8 @@ func (e *Engine) RunWaterlineJobOnHost(bodyIndex int) (*JobResult, error) {
 // waterlineLevels computes constant-Z tool-tip contours directly from the OpenCAMLib drop-cutter
 // heightfield (eliminating the untrimmed brep.offsetFaces +ballRadius shift and transient handle
 // leaks) (#152).
-func (e *Engine) waterlineLevels(diameter float64, stock Stock, tris []ocl.Triangle, stepOver, stepDown float64) ([]gen.LevelLoops, error) {
-	hf, err := e.dropCutterField(tris, stock, diameter, stepOver)
+func (e *Engine) waterlineLevels(tb ToolBit, stock Stock, tris []ocl.Triangle, stepOver, stepDown float64) ([]gen.LevelLoops, error) {
+	hf, err := e.dropCutterField(tris, stock, tb, stepOver)
 	if err != nil {
 		return nil, err
 	}
@@ -62,12 +62,12 @@ func (e *Engine) waterlineLevels(diameter float64, stock Stock, tris []ocl.Trian
 // dropCutterField samples the cutter-location surface on a regular grid by dropping the cutter
 // along scan lines stepped (and sampled) at stepOver, then interpolating each scan line onto the
 // grid's Y nodes (using Floor for ny so border rows never exceed stock.Max.Y and turn NaN) (#152).
-func (e *Engine) dropCutterField(tris []ocl.Triangle, stock Stock, diameter, stepOver float64) (*gen.Heightfield, error) {
+func (e *Engine) dropCutterField(tris []ocl.Triangle, stock Stock, tb ToolBit, stepOver float64) (*gen.Heightfield, error) {
 	if stepOver <= 0 {
 		stepOver = waterStepOver
 	}
 	lines := scanLines(stock, stepOver)
-	rows, err := e.surfacer.DropCutter(tris, diameter, ballCutterLength, stock.BottomZ(), stepOver, lines)
+	rows, err := e.dropCutterWithTool(tris, tb, stock.BottomZ(), stepOver, 0, lines)
 	if err != nil {
 		return nil, fmt.Errorf("drop-cutter over %d triangles / %d passes: %w", len(tris), len(lines), err)
 	}
