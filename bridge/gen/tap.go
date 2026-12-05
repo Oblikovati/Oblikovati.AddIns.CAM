@@ -15,33 +15,31 @@ import (
 // regardless of rpm. RightHand selects G84 (the common case); a left-hand thread is cut with the
 // reverse cycle G74. A positive DwellTime adds a bottom dwell.
 type TapParams struct {
-	Pitch     float64 // mm per thread (and per spindle revolution); the per-rev feed (F); must be positive
-	LeftHand  bool    // cut a left-hand thread with the reverse cycle G74 instead of G84
-	DwellTime float64 // optional dwell at the bottom of the hole, in seconds
+	Pitch         float64  // mm per thread (and per spindle revolution); the per-rev feed (F); must be positive
+	LeftHand      bool     // cut a left-hand thread with the reverse cycle G74 instead of G84
+	DwellTime     float64  // optional dwell at the bottom of the hole, in seconds
+	RetractHeight *float64 // R plane; nil defaults to start.Z + 2.0 mm for sync approach clearance (#150)
+	Rigid         bool     // emit M29 S<rpm> rigid-tapping sync before the canned cycle (#150)
 }
 
+// tapDefaultApproach is the default R-plane clearance above start.Z (mm) when RetractHeight is nil.
+const tapDefaultApproach = 2.0
+
 // GenerateTap produces the G-code for tapping a single hole, given the hole's top (start) and
-// bottom (end) points and the spindle speed (rpm) the cycle synchronises against. The edge must be
-// Z-aligned and the start must sit above the end, like the drill generator. It emits exactly one
-// canned-cycle command:
-//
-//	right-hand → G84
-//	left-hand  → G74
-//
-// with X/Y/Z/R/S/F (and P when a dwell is requested). F is the thread Pitch — the per-revolution
-// feed — which is correct under the feed-per-rev (G95) mode the op wraps the cycle in, matching the
-// reference workbench (it writes F = pitch and relies on a feed-per-rev post step). The spindle speed
-// S is carried so a post that expands the cycle (e.g. GRBL, which has no canned cycles or G95) can
-// reconstruct the per-minute feed as Pitch × rpm.
+// bottom (end) points and the spindle speed (rpm) the cycle synchronises against.
 func GenerateTap(start, end gcode.Vector3, spindleSpeed float64, p TapParams) ([]gcode.Command, error) {
 	if err := validateTap(start, end, p); err != nil {
 		return nil, err
+	}
+	retractZ := start.Z + tapDefaultApproach
+	if p.RetractHeight != nil {
+		retractZ = *p.RetractHeight
 	}
 	params := map[string]float64{
 		"X": start.X,
 		"Y": start.Y,
 		"Z": end.Z,
-		"R": start.Z,
+		"R": retractZ,
 		"S": spindleSpeed,
 		"F": p.Pitch, // per-revolution feed; the op's G95 mode makes this one pitch per turn
 	}
@@ -52,14 +50,25 @@ func GenerateTap(start, end gcode.Vector3, spindleSpeed float64, p TapParams) ([
 	if p.DwellTime > 0 {
 		params["P"] = p.DwellTime
 	}
-	return []gcode.Command{gcode.NewCommand(name, params)}, nil
+	var cmds []gcode.Command
+	if p.Rigid {
+		cmds = append(cmds, gcode.NewCommand("M29", map[string]float64{"S": spindleSpeed}))
+	}
+	cmds = append(cmds, gcode.NewCommand(name, params))
+	return cmds, nil
 }
 
 // validateTap rejects the illegal geometry and parameters, each message naming the offending
-// values: a non-positive pitch, a non-Z-aligned edge, or a start at/below the end.
+// values: a non-positive pitch, negative dwell, R at/below end.Z, non-Z-aligned edge, or start at/below end.
 func validateTap(start, end gcode.Vector3, p TapParams) error {
 	if p.Pitch <= 0 {
 		return fmt.Errorf("tapping needs a positive thread pitch, got %g", p.Pitch)
+	}
+	if p.DwellTime < 0 {
+		return fmt.Errorf("tapping dwell time must be >= 0, got %g", p.DwellTime)
+	}
+	if p.RetractHeight != nil && *p.RetractHeight <= end.Z {
+		return fmt.Errorf("tap retract height %g must be above end Z %g", *p.RetractHeight, end.Z)
 	}
 	if !isClose(start.X-end.X, 0) || !isClose(start.Y-end.Y, 0) {
 		return fmt.Errorf("tap edge is not aligned with Z axis: start=%v end=%v (ΔX=%g ΔY=%g)",

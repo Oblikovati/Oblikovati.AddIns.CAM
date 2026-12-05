@@ -15,9 +15,10 @@ import (
 // wider than the drill/end-mill.
 type HelixOp struct {
 	OpBase
-	HoleRadius float64 // mm — radius of the hole to bore (the wall the helix follows minus tool)
+	HoleRadius float64 // mm — fallback radius of the hole to bore when DrillTarget.Diameter == 0
 	Pitch      float64 // mm — vertical drop per turn
-	Direction  string  // gen.HelixCW | gen.HelixCCW
+	StepOver   float64 // fraction of tool diameter between concentric passes (0..1); 0 → 0.5 (#150)
+	Direction  string  // gen.HelixCCW (default climb) | gen.HelixCW (#150)
 	Holes      []DrillTarget
 }
 
@@ -26,9 +27,9 @@ func (op *HelixOp) Features() FeatureFlag {
 	return FeatureTool | FeatureDepths | FeatureHeights | FeatureBaseGeometry
 }
 
-// Execute generates the helical-bore toolpath for each hole: a helix of radius
-// (HoleRadius − toolRadius) descending from the hole top to its bottom, retracting to the
-// clearance plane between holes.
+// Execute generates the helical-bore toolpath for each hole: concentric helices from the inside
+// out when HoleRadius > 2*toolR (avoiding an uncut centre core), defaulting to CCW climb milling
+// and respecting per-hole diameters and OpBase depth bounds (#150).
 func (op *HelixOp) Execute(job *Job) (gcode.Path, error) {
 	tc, err := op.resolveTool(job)
 	if err != nil {
@@ -38,19 +39,39 @@ func (op *HelixOp) Execute(job *Job) (gcode.Path, error) {
 		return gcode.Path{}, fmt.Errorf("helix operation %q has no holes to bore", op.OpLabel)
 	}
 	toolR := tc.Tool.Diameter / 2
-	outerR := op.HoleRadius - toolR
-	if outerR <= 0 {
-		return gcode.Path{}, fmt.Errorf("helix operation %q: tool ⌀%g too large for hole radius %g", op.OpLabel, tc.Tool.Diameter, op.HoleRadius)
+	dir := op.Direction
+	if dir == "" {
+		dir = gen.HelixCCW // climb milling inside a bore with a standard CW spindle (#150)
+	}
+	stepFrac := op.StepOver
+	if stepFrac <= 0 {
+		stepFrac = 0.5
 	}
 
 	var cutting []gcode.Command
 	for _, h := range orderedHoles(op.Holes) {
+		holeR := op.HoleRadius
+		if h.Diameter > 0 {
+			holeR = h.Diameter / 2
+		}
+		outerR := holeR - toolR
+		if outerR <= 0 {
+			return gcode.Path{}, fmt.Errorf("helix operation %q: tool ⌀%g too large for hole radius %g", op.OpLabel, tc.Tool.Diameter, holeR)
+		}
+		top, bottom := resolveHoleDepths(h, op.OpBase, 0)
+		// Clear concentric inner helices whenever the bore leaves an uncut centre core (holeR > 2*toolR).
+		innerR, step := 0.0, 0.0
+		if holeR > 2*toolR {
+			innerR = toolR / 2
+			step = stepFrac * tc.Tool.Diameter
+		}
 		cmds, err := gen.GenerateHelix(
-			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top}, gcode.Vector3{X: h.X, Y: h.Y, Z: h.Bottom},
+			gcode.Vector3{X: h.X, Y: h.Y, Z: top}, gcode.Vector3{X: h.X, Y: h.Y, Z: bottom},
 			gen.HelixParams{
-				OuterRadius: outerR, Pitch: op.Pitch, ToolDiameter: tc.Tool.Diameter,
-				RetractHeight: op.ClearanceHeight, Direction: op.Direction,
-				StartAt: gen.StartOutside, FinishCircle: true, RampAngleRad: 1.5707963267948966, // π/2 (vertical)
+				OuterRadius: outerR, InnerRadius: innerR, Step: step,
+				Pitch: op.Pitch, ToolDiameter: tc.Tool.Diameter,
+				RetractHeight: op.ClearanceHeight, Direction: dir,
+				StartAt: gen.StartInside, FinishCircle: true, RampAngleRad: 1.5707963267948966,
 			})
 		if err != nil {
 			return gcode.Path{}, fmt.Errorf("helix operation %q, hole at (%g,%g): %w", op.OpLabel, h.X, h.Y, err)

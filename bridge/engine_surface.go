@@ -56,15 +56,18 @@ func (e *Engine) RunCrosshatchSurfaceJobOnHost(bodyIndex int) (*JobResult, error
 	return e.postPreviewResult(job, fmt.Sprintf("crosshatch-finished the surface (%d + %d passes)", countRows(op.Rows), countRows(op.CrossRows)))
 }
 
-// dropCutterRows drops the ball-nose cutter over the mesh along the scan lines built by lineFn
-// (scanLines for X passes, scanLinesY for the perpendicular crosshatch passes), returning the
-// surface-riding cutter-location rows as generator vectors.
+// surfaceCLFilterTol is the LineCLFilter colinear reduction tolerance (mm) applied to 3D rows (#153).
+const surfaceCLFilterTol = 0.005
+
+// dropCutterRows drops the active tool's cutter over the mesh along the scan lines built by lineFn
+// (scanLines for X passes, scanLinesY for the perpendicular crosshatch passes), using the tool's
+// real CutterSpec and LineCLFilter (#153).
 func (e *Engine) dropCutterRows(job *Job, stock Stock, tris []ocl.Triangle, cut cutSettings, lineFn func(Stock, float64) []ocl.ScanLine) ([][]gcode.Vector3, error) {
-	ball := indexForShape(job.Tools, "ballend")
-	diameter := job.Tools[ball].Tool.Diameter
-	stepOver := passSpacing(cut, diameter, surfStepOver)
+	toolIdx := indexForShape(job.Tools, "ballend")
+	tb := job.Tools[toolIdx].Tool
+	stepOver := passSpacing(cut, tb.Diameter, surfStepOver)
 	lines := lineFn(stock, stepOver)
-	rows, err := e.surfacer.DropCutter(tris, diameter, ballCutterLength, stock.BottomZ(), surfSampling, lines)
+	rows, err := e.dropCutterWithTool(tris, tb, stock.BottomZ(), surfSampling, surfaceCLFilterTol, lines)
 	if err != nil {
 		return nil, fmt.Errorf("drop-cutter over %d triangles / %d passes: %w", len(tris), len(lines), err)
 	}
@@ -93,16 +96,16 @@ func (e *Engine) meshAndStock(bodyIndex int) ([]ocl.Triangle, Stock, error) {
 	return tris, stock, nil
 }
 
-// facetsToTriangles converts a host facet set (vertices in cm, fan-triangulating any polygon
-// face) into drop-cutter triangles in millimetres.
+// facetsToTriangles converts a host facet set (vertices in cm) into drop-cutter triangles in
+// millimetres, rejecting out-of-bounds vertex indices instead of mapping them to [0,0,0] (#153).
 func facetsToTriangles(f wire.FacetSetResult) []ocl.Triangle {
 	v := f.VertexCoordinates
-	pt := func(idx int) [3]float64 {
+	getPt := func(idx int) ([3]float64, bool) {
 		b := idx * 3
 		if idx < 0 || b+2 >= len(v) {
-			return [3]float64{}
+			return [3]float64{}, false
 		}
-		return [3]float64{v[b] * cmToMM, v[b+1] * cmToMM, v[b+2] * cmToMM}
+		return [3]float64{v[b] * cmToMM, v[b+1] * cmToMM, v[b+2] * cmToMM}, true
 	}
 	counts := f.IndexCountPerFace
 	if len(counts) == 0 { // no per-face counts → assume a flat triangle list
@@ -112,12 +115,18 @@ func facetsToTriangles(f wire.FacetSetResult) []ocl.Triangle {
 	pos := 0
 	for _, c := range counts {
 		if c >= 3 && pos+c <= len(f.VertexIndices) {
-			a := pt(f.VertexIndices[pos])
-			for k := 1; k+1 < c; k++ { // triangle fan
-				b, cc := pt(f.VertexIndices[pos+k]), pt(f.VertexIndices[pos+k+1])
-				if !degenerateTriangle(a, b, cc) {
-					tris = append(tris, ocl.Triangle{A: a, B: b, C: cc})
+			face := make([][3]float64, 0, c)
+			valid := true
+			for k := 0; k < c; k++ {
+				p, ok := getPt(f.VertexIndices[pos+k])
+				if !ok {
+					valid = false
+					break
 				}
+				face = append(face, p)
+			}
+			if valid {
+				tris = appendFaceTriangles(tris, face)
 			}
 		}
 		pos += c
@@ -125,15 +134,111 @@ func facetsToTriangles(f wire.FacetSetResult) []ocl.Triangle {
 	return tris
 }
 
-// degenerateTriangle reports whether a facet has a zero-length edge or is collinear (zero
-// area). The drop-cutter library rejects such triangles, so they are dropped here rather than
-// handed to it — tessellation routinely emits a few slivers.
+// appendFaceTriangles triangulates a 3+ vertex polygon face (direct for triangles, ear-clipping
+// on the dominant axis plane for 4+ vertex faces so concave polygons are never inverted) (#153).
+func appendFaceTriangles(tris []ocl.Triangle, face [][3]float64) []ocl.Triangle {
+	if len(face) == 3 {
+		if !degenerateTriangle(face[0], face[1], face[2]) {
+			return append(tris, ocl.Triangle{A: face[0], B: face[1], C: face[2]})
+		}
+		return tris
+	}
+	// Newell normal picks the dominant projection plane for ear-clipping.
+	var nx, ny, nz float64
+	for i := range face {
+		a, b := face[i], face[(i+1)%len(face)]
+		nx += (a[1] - b[1]) * (a[2] + b[2])
+		ny += (a[2] - b[2]) * (a[0] + b[0])
+		nz += (a[0] - b[0]) * (a[1] + b[1])
+	}
+	ax, ay, az := absF(nx), absF(ny), absF(nz)
+	proj := func(p [3]float64) [2]float64 {
+		switch {
+		case az >= ax && az >= ay:
+			return [2]float64{p[0], p[1]}
+		case ax >= ay:
+			return [2]float64{p[1], p[2]}
+		default:
+			return [2]float64{p[2], p[0]}
+		}
+	}
+	sign := 1.0
+	if (az >= ax && az >= ay && nz < 0) || (ax >= ay && ax > az && nx < 0) || (ay > ax && ay > az && ny < 0) {
+		sign = -1.0
+	}
+	idx := make([]int, len(face))
+	for i := range idx {
+		idx[i] = i
+	}
+	for len(idx) > 3 {
+		clipped := false
+		for step := 1; step <= len(idx); step++ {
+			i := step % len(idx)
+			prev := idx[(i+len(idx)-1)%len(idx)]
+			curr := idx[i]
+			next := idx[(i+1)%len(idx)]
+			a, b, c := proj(face[prev]), proj(face[curr]), proj(face[next])
+			if cross2D(a, b, c)*sign <= 0 {
+				continue
+			}
+			if containsAny2D(idx, prev, curr, next, face, proj, a, b, c, sign) {
+				continue
+			}
+			if !degenerateTriangle(face[prev], face[curr], face[next]) {
+				tris = append(tris, ocl.Triangle{A: face[prev], B: face[curr], C: face[next]})
+			}
+			idx = append(idx[:i], idx[i+1:]...)
+			clipped = true
+			break
+		}
+		if !clipped { // fallback fan for degenerate non-simple faces
+			for k := 1; k+1 < len(idx); k++ {
+				if !degenerateTriangle(face[idx[0]], face[idx[k]], face[idx[k+1]]) {
+					tris = append(tris, ocl.Triangle{A: face[idx[0]], B: face[idx[k]], C: face[idx[k+1]]})
+				}
+			}
+			return tris
+		}
+	}
+	if len(idx) == 3 && !degenerateTriangle(face[idx[0]], face[idx[1]], face[idx[2]]) {
+		tris = append(tris, ocl.Triangle{A: face[idx[0]], B: face[idx[1]], C: face[idx[2]]})
+	}
+	return tris
+}
+
+func absF(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func cross2D(a, b, c [2]float64) float64 {
+	return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+}
+
+func containsAny2D(idx []int, prev, curr, next int, face [][3]float64, proj func([3]float64) [2]float64, a, b, c [2]float64, sign float64) bool {
+	for _, k := range idx {
+		if k == prev || k == curr || k == next {
+			continue
+		}
+		p := proj(face[k])
+		if cross2D(a, b, p)*sign >= 0 && cross2D(b, c, p)*sign >= 0 && cross2D(c, a, p)*sign >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// degenerateTriangle reports whether a facet has a zero-length edge or zero area. Uses a tight
+// threshold (1e-12 edge², 1e-14 area²) so valid fine-fillet slivers are preserved (#153).
 func degenerateTriangle(a, b, c [3]float64) bool {
-	const eps = 1e-7 // mm
+	const edgeEps2 = 1e-12 // mm²
+	const areaEps2 = 1e-14 // mm⁴
 	ab, ac := sub3(b, a), sub3(c, a)
 	cr := cross3(ab, ac)
 	area2 := cr[0]*cr[0] + cr[1]*cr[1] + cr[2]*cr[2]
-	return dist2(a, b) < eps || dist2(b, c) < eps || dist2(a, c) < eps || area2 < eps
+	return dist2(a, b) < edgeEps2 || dist2(b, c) < edgeEps2 || dist2(a, c) < edgeEps2 || area2 < areaEps2
 }
 
 // sub3 returns a − b.

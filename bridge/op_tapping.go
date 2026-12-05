@@ -18,10 +18,12 @@ import (
 // that expands the cycle recover the per-minute feed).
 type TappingOp struct {
 	OpBase
-	Pitch     float64 // mm per thread (and per spindle revolution)
-	LeftHand  bool    // cut a left-hand thread (G74) instead of a right-hand one (G84)
-	DwellTime float64 // optional dwell at the bottom of each hole (s)
-	Holes     []DrillTarget
+	Pitch      float64 // mm per thread (and per spindle revolution)
+	LeftHand   bool    // cut a left-hand thread (G74 + M4) instead of a right-hand one (G84 + M3)
+	DwellTime  float64 // optional dwell at the bottom of each hole (s)
+	RetractToR bool    // true → G99 (retract to R plane between holes); false → G98 (clearance) (#150)
+	Rigid      bool    // emit M29 S<rpm> rigid-tapping sync before each cycle (#150)
+	Holes      []DrillTarget
 }
 
 // Features reports the property groups tapping uses (a tool, depths, heights, and the
@@ -47,21 +49,35 @@ func (op *TappingOp) Execute(job *Job) (gcode.Path, error) {
 		return gcode.Path{}, fmt.Errorf("tapping operation %q needs a running spindle to synchronise the feed, got %g rpm", op.OpLabel, tc.SpindleSpeed)
 	}
 
+	// Ensure spindle rotation matches thread handedness (M3 for G84, M4 for G74) (#150).
+	spindleCmd := "M3"
+	if op.LeftHand {
+		spindleCmd = "M4"
+	}
 	cutting := []gcode.Command{
+		gcode.NewCommand(spindleCmd, map[string]float64{"S": tc.SpindleSpeed}),
 		gcode.NewCommand("G95", nil), // feed per revolution: F is the pitch, advanced once per turn
 		gcode.NewCommand("G0", map[string]float64{"Z": op.ClearanceHeight}),
+		gcode.NewCommand(retractMode(op.RetractToR), nil),
 	}
 	for _, h := range orderedHoles(op.Holes) {
+		top, bottom := resolveHoleDepths(h, op.OpBase, 0)
+		retract := resolveHoleRetract(top, op.OpBase)
 		cmds, err := gen.GenerateTap(
-			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top},
-			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Bottom},
+			gcode.Vector3{X: h.X, Y: h.Y, Z: top},
+			gcode.Vector3{X: h.X, Y: h.Y, Z: bottom},
 			tc.SpindleSpeed,
-			gen.TapParams{Pitch: op.Pitch, LeftHand: op.LeftHand, DwellTime: op.DwellTime},
+			gen.TapParams{
+				Pitch:         op.Pitch,
+				LeftHand:      op.LeftHand,
+				DwellTime:     op.DwellTime,
+				RetractHeight: &retract,
+				Rigid:         op.Rigid,
+			},
 		)
 		if err != nil {
 			return gcode.Path{}, fmt.Errorf("tapping operation %q, hole at (%g,%g): %w", op.OpLabel, h.X, h.Y, err)
 		}
-		cutting = append(cutting, gcode.NewCommand("G0", map[string]float64{"X": h.X, "Y": h.Y}))
 		cutting = append(cutting, cmds...)
 	}
 	cutting = append(cutting,

@@ -22,8 +22,8 @@ func TestGenerateTapRightHand(t *testing.T) {
 	if len(cmds) != 1 || cmds[0].Name != "G84" {
 		t.Fatalf("want one G84 command, got %v", cmds)
 	}
-	// F is the pitch (per-rev feed), not pitch×rpm; S carries the rpm a post can use to expand it.
-	for addr, want := range map[string]float64{"X": 3, "Y": 4, "Z": 0, "R": 10, "S": 500, "F": 1.5} {
+	// F is the pitch (per-rev feed), S carries the rpm, and default R adds 2 mm sync approach above start.Z (#150).
+	for addr, want := range map[string]float64{"X": 3, "Y": 4, "Z": 0, "R": 12, "S": 500, "F": 1.5} {
 		if got := cmds[0].Params[addr]; got != want {
 			t.Errorf("G84 %s = %g, want %g", addr, got, want)
 		}

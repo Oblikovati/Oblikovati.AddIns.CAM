@@ -341,14 +341,30 @@ func (e *Engine) RunChamferJobOnHost(bodyIndex int) (*JobResult, error) {
 // vcarveAngle is the default V-bit included angle (degrees) for the V-carve demo.
 const vcarveAngle = 90.0
 
-// RunVCarveJobOnHost V-carves the part's outline region with a V-bit.
+// RunVCarveJobOnHost V-carves the part's outline region with a V-bit (#154).
 func (e *Engine) RunVCarveJobOnHost(bodyIndex int) (*JobResult, error) {
 	boundary, stock, err := e.contourAndStock(bodyIndex)
 	if err != nil {
 		return nil, err
 	}
 	job := e.newMillJob(bodyIndex, stock)
+	vbitIdx := -1
+	for i, tc := range job.Tools {
+		if tc.Tool.ShapeType == "vbit" {
+			vbitIdx = i
+			break
+		}
+	}
+	if vbitIdx < 0 {
+		vbitIdx = len(job.Tools)
+		job.Tools = append(job.Tools, ToolController{
+			Label: fmt.Sprintf("T%d", vbitIdx+1), ToolNumber: vbitIdx + 1,
+			HorizFeed: 400, VertFeed: 150, SpindleSpeed: 12000, SpindleDir: "Forward",
+			Tool: ToolBit{Name: "12mm 90° V-Bit", ShapeType: "vbit", Diameter: 12, CuttingEdgeHeight: 6, Flutes: 2},
+		})
+	}
 	env := e.millEnvelope("V-Carve", stock)
+	env.ToolController = vbitIdx
 	env.StartDepth = stock.TopZ()
 	job.Operations = []Operation{&VCarveOp{OpBase: env, ToolAngle: vcarveAngle, Boundary: boundary}}
 	return e.postPreviewResult(job, "v-carved the outline region")

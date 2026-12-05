@@ -37,7 +37,12 @@ func (e *Engine) detectHolesAndStock(bodyIndex int) ([]DrillTarget, Stock, error
 	if err != nil {
 		return nil, Stock{}, fmt.Errorf("read range box of body %d: %w", bodyIndex, err)
 	}
-	holes, err := DetectDrillTargets(refs, rbox, bodyIndex)
+	evalFn := func(faceKey string, inputs []float64) (wire.FaceEvaluateResult, error) {
+		return e.api.Body().FaceEvaluate(wire.FaceEvaluateArgs{
+			BodyIndex: bodyIndex, FaceKey: faceKey, Mode: wire.FaceEvalNormalAtParam, Inputs: inputs,
+		})
+	}
+	holes, err := DetectDrillTargetsWithEval(refs, rbox, bodyIndex, evalFn)
 	if err != nil {
 		return nil, Stock{}, err
 	}

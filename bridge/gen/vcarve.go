@@ -20,21 +20,28 @@ const vcarveScale = 1000.0
 // inscribed circle there, scaled by 1/tan(halfAngle), so the groove forms a V cross-section —
 // shallow where the walls crowd, deepest along the spine. Used for engraved lettering and reliefs.
 type VCarveParams struct {
-	ToolAngleDeg float64 // included angle of the V-bit (degrees); <=0 → 90°
-	ToolDiameter float64 // mm — the bit's full cutting diameter (sets the deepest reachable cut)
-	TipDiameter  float64 // mm — the flat tip diameter (0 for a sharp point); shifts the carve up
-	FinalDepth   float64 // mm — a hard lower Z limit the carve may not pass
-	StepDown     float64 // mm — max depth per roughing pass (0 → a single pass to the limit)
+	ToolAngleDeg float64          // included angle of the V-bit (degrees); <=0 → 90°, must be < 180 (#154)
+	ToolDiameter float64          // mm — the bit's full cutting diameter (sets the deepest reachable cut)
+	TipDiameter  float64          // mm — the flat tip diameter (0 for a sharp point); must be < ToolDiameter (#154)
+	FinalDepth   float64          // mm — a hard lower Z limit the carve may not pass
+	StepDown     float64          // mm — max depth per roughing pass (0 → a single pass to the limit) (#154)
+	Islands      []geom2d.Polygon // optional interior island polygons (e.g. letter counters like O, A, B) (#154)
 }
 
-// GenerateVCarve carves the region inside the boundary along its medial axis. It builds the segment
-// Voronoi diagram of the boundary, keeps the interior medial edges, and rides each as a continuous
-// move whose Z follows the local clearance through the V-bit depth model. Unlike an offset-contour
-// approximation, the medial axis is the exact locus of maximum inscribed circles, so the V-bit
-// tracks the true spine and never over- or under-cuts where crowded corners meet.
+// maxVCarveStepPasses caps multi-pass roughing iterations so tiny StepDown values cannot hang.
+const maxVCarveStepPasses = 500
+
+// GenerateVCarve carves the region inside the boundary (excluding any Islands) along its medial
+// axis, looping step-down roughing passes until the full usable carve depth is reached (#154).
 func GenerateVCarve(boundary geom2d.Polygon, top float64, feeds Feeds, p VCarveParams) ([]gcode.Command, error) {
 	if p.ToolDiameter <= 0 {
 		return nil, fmt.Errorf("v-carve needs a positive tool diameter, got %g", p.ToolDiameter)
+	}
+	if p.ToolAngleDeg >= 180 {
+		return nil, fmt.Errorf("v-carve tool angle must be < 180°, got %g", p.ToolAngleDeg)
+	}
+	if p.TipDiameter < 0 || p.TipDiameter >= p.ToolDiameter {
+		return nil, fmt.Errorf("v-carve tip diameter %g must be in [0, %g)", p.TipDiameter, p.ToolDiameter)
 	}
 	if len(boundary) < 3 {
 		return nil, fmt.Errorf("v-carve boundary needs at least 3 points, got %d", len(boundary))
@@ -45,14 +52,42 @@ func GenerateVCarve(boundary geom2d.Polygon, top float64, feeds Feeds, p VCarveP
 	}
 	geom := vcarveGeometryFromTool(p.ToolDiameter, angle, p.TipDiameter, top, p.FinalDepth, p.StepDown)
 
-	medial, err := voronoi.MedialAxis(boundarySegments(boundary))
+	segs := boundarySegments(boundary)
+	for _, isl := range p.Islands {
+		if len(isl) >= 3 {
+			segs = append(segs, boundarySegments(isl)...)
+		}
+	}
+	medial, err := voronoi.MedialAxis(segs)
 	if err != nil {
 		return nil, fmt.Errorf("v-carve medial axis: %w", err)
 	}
+	interior := interiorMedialEdges(medial, boundary, p.Islands)
+	wires := chainMedialWires(interior)
+	if len(wires) == 0 {
+		return nil, nil
+	}
+
+	// Determine the deepest Z actually needed by any medial vertex so StepDown loops until done (#154).
+	maxClearance := 0.0
+	for _, w := range wires {
+		for _, pt := range w {
+			if pt.Clearance > maxClearance {
+				maxClearance = pt.Clearance
+			}
+		}
+	}
+	targetDepth := math.Max(geom.stop, geom.start-round4(maxClearance*geom.scale))
 
 	var cmds []gcode.Command
-	for _, wire := range chainMedialWires(interiorMedialEdges(medial, boundary)) {
-		cmds = append(cmds, walkMedialWire(wire, geom, feeds)...)
+	for pass := 1; pass <= maxVCarveStepPasses; pass++ {
+		geom.stepDownPass = pass
+		for _, wire := range wires {
+			cmds = append(cmds, walkMedialWire(wire, geom, feeds)...)
+		}
+		if geom.stepDown <= 0 || geom.maximumDepth() <= targetDepth+1e-6 {
+			break
+		}
 	}
 	return cmds, nil
 }
@@ -84,16 +119,25 @@ type medialSegment struct {
 	A, B medialPoint
 }
 
-// interiorMedialEdges keeps the medial edges whose midpoint lies inside the boundary (the Voronoi of
-// the boundary segments also fills the exterior, which the carve must ignore) and converts them from
-// the scaled plane to millimetres.
-func interiorMedialEdges(edges []voronoi.MedialEdge, boundary geom2d.Polygon) []medialSegment {
+// interiorMedialEdges keeps the medial edges whose midpoint lies inside boundary and outside all
+// islands, converting them from the scaled plane to millimetres (#154).
+func interiorMedialEdges(edges []voronoi.MedialEdge, boundary geom2d.Polygon, islands []geom2d.Polygon) []medialSegment {
 	var out []medialSegment
 	for _, e := range edges {
 		a := medialPoint{X: e.A.X / vcarveScale, Y: e.A.Y / vcarveScale, Clearance: e.A.Clearance / vcarveScale}
 		b := medialPoint{X: e.B.X / vcarveScale, Y: e.B.Y / vcarveScale, Clearance: e.B.Clearance / vcarveScale}
 		mid := geom2d.Point2{X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2}
-		if boundary.Contains(mid) {
+		if !boundary.Contains(mid) {
+			continue
+		}
+		inIsland := false
+		for _, isl := range islands {
+			if len(isl) >= 3 && isl.Contains(mid) {
+				inIsland = true
+				break
+			}
+		}
+		if !inIsland {
 			out = append(out, medialSegment{A: a, B: b})
 		}
 	}
@@ -103,9 +147,8 @@ func interiorMedialEdges(edges []voronoi.MedialEdge, boundary geom2d.Polygon) []
 // medialWire is a connected chain of medial points the V-bit rides in one continuous move.
 type medialWire []medialPoint
 
-// chainMedialWires links the interior medial edges end-to-end into wires, greedily extending each
-// wire from its tail through shared endpoints so the bit stays down along a connected spine instead
-// of retracting between every edge. A wire ends at a junction or a free end.
+// chainMedialWires links the interior medial edges end-to-end bidirectionally (extending from both
+// tail and head) so spines are never unnecessarily split (#154).
 func chainMedialWires(segs []medialSegment) []medialWire {
 	used := make([]bool, len(segs))
 	adj := make(map[[2]int64][]int, 2*len(segs))
@@ -128,6 +171,26 @@ func chainMedialWires(segs []medialSegment) []medialWire {
 			}
 			used[next] = true
 			wire = append(wire, medialFarEndpoint(segs[next], tail))
+		}
+		var prefix medialWire
+		for {
+			head := wire[0]
+			if len(prefix) > 0 {
+				head = prefix[len(prefix)-1]
+			}
+			next := nextUnused(adj[gridKey(head)], used)
+			if next < 0 {
+				break
+			}
+			used[next] = true
+			prefix = append(prefix, medialFarEndpoint(segs[next], head))
+		}
+		if len(prefix) > 0 {
+			combined := make(medialWire, 0, len(prefix)+len(wire))
+			for i := len(prefix) - 1; i >= 0; i-- {
+				combined = append(combined, prefix[i])
+			}
+			wire = append(combined, wire...)
 		}
 		wires = append(wires, wire)
 	}

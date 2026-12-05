@@ -15,9 +15,10 @@ import (
 // Z, all in millimetres. The Z axis is assumed vertical (milestone-1 drilling handles
 // Z-aligned holes; tilted holes need a work-plane transform, a later milestone).
 type DrillTarget struct {
-	X, Y   float64
-	Top    float64
-	Bottom float64
+	X, Y     float64
+	Top      float64
+	Bottom   float64
+	Diameter float64 // mm; 0 when unknown (#150)
 }
 
 // DrillingOp drills a set of circular holes with a canned cycle: the holes are resolved from
@@ -33,6 +34,8 @@ type DrillingOp struct {
 	FeedRetract bool    // G85 (boring/reaming)
 	Repeat      int     // L repeat count (<=1 omits L)
 	Depth       float64 // blind-hole depth below each hole top (mm); 0 → drill through to the hole bottom
+	TipAngle    float64 // drill tip included angle (degrees, e.g. 118); >0 adds tip-length compensation (#150)
+	ExtraOffset float64 // extra downward depth offset (mm) (#150)
 	RetractToR  bool    // true → G99 (retract to the R plane between holes, fast); false → G98 (retract to clearance, clears clamps)
 	Holes       []DrillTarget
 }
@@ -69,7 +72,12 @@ func (op *DrillingOp) Execute(job *Job) (gcode.Path, error) {
 		gcode.NewCommand(retractMode(op.RetractToR), nil), // canned-cycle retract mode (modal)
 	}
 	for _, h := range holes {
-		retract := op.RetractHeight
+		if h.Diameter > 0 && tc.Tool.Diameter > h.Diameter+1e-6 {
+			return gcode.Path{}, fmt.Errorf("drilling operation %q: tool ⌀%g exceeds hole ⌀%g at (%g,%g)",
+				op.OpLabel, tc.Tool.Diameter, h.Diameter, h.X, h.Y)
+		}
+		top, bottom := resolveHoleDepths(h, op.OpBase, op.Depth)
+		retract := resolveHoleRetract(top, op.OpBase)
 		params := gen.DrillParams{
 			DwellTime:     op.DwellTime,
 			PeckDepth:     op.PeckDepth,
@@ -77,13 +85,12 @@ func (op *DrillingOp) Execute(job *Job) (gcode.Path, error) {
 			RetractHeight: &retract,
 			ChipBreak:     op.ChipBreak,
 			FeedRetract:   op.FeedRetract,
-		}
-		bottom := h.Bottom
-		if op.Depth > 0 { // a set drill depth makes a blind hole: stop short of the through bottom
-			bottom = h.Top - op.Depth
+			TipAngleDeg:   op.TipAngle,
+			ToolDiameter:  tc.Tool.Diameter,
+			ExtraOffset:   op.ExtraOffset,
 		}
 		cmds, err := gen.GenerateDrill(
-			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top},
+			gcode.Vector3{X: h.X, Y: h.Y, Z: top},
 			gcode.Vector3{X: h.X, Y: h.Y, Z: bottom},
 			params,
 		)
@@ -92,13 +99,37 @@ func (op *DrillingOp) Execute(job *Job) (gcode.Path, error) {
 		}
 		// The canned cycle plunges at the tool controller's vertical feed (scaled by any override).
 		cmds[0].Params["F"] = tc.VertFeed * op.feedFactor()
-		// Rapid over the hole, then run the cycle.
-		cutting = append(cutting, gcode.NewCommand("G0", map[string]float64{"X": h.X, "Y": h.Y}))
+		// Emit the canned cycle directly so modal G81/G82/G83/G73/G85 stays active across holes (#150).
 		cutting = append(cutting, cmds...)
 	}
 	cutting = append(cutting, gcode.NewCommand("G80", nil)) // cancel canned cycle
 
 	return op.frame(cutting), nil
+}
+
+// resolveHoleDepths returns a hole's (top, bottom) Z, falling back to OpBase StartDepth/FinalDepth
+// when the hole carries no Z span and applying an explicit blind depth override (#150).
+func resolveHoleDepths(h DrillTarget, base OpBase, blindDepth float64) (top, bottom float64) {
+	top, bottom = h.Top, h.Bottom
+	if top == 0 && bottom == 0 && base.StartDepth > base.FinalDepth {
+		top, bottom = base.StartDepth, base.FinalDepth
+	}
+	if blindDepth > 0 {
+		bottom = top - blindDepth
+	}
+	return top, bottom
+}
+
+// resolveHoleRetract picks a safe R-plane above top: RetractHeight if above top, else SafeHeight
+// if above top, else top + drillRetractAbove (never R=0 inside stock) (#150).
+func resolveHoleRetract(top float64, base OpBase) float64 {
+	if base.RetractHeight > top {
+		return base.RetractHeight
+	}
+	if base.SafeHeight > top {
+		return base.SafeHeight
+	}
+	return top + drillRetractAbove
 }
 
 // retractMode returns the canned-cycle retract G-code: G99 (return to the R plane between holes)
@@ -172,47 +203,123 @@ func takeAt(holes *[]DrillTarget, i int) DrillTarget {
 // the same hole (a counterbore/through-hole presents several coaxial cylinder faces).
 const holeDedupTol = 1e-3
 
-// DetectDrillTargets derives drill targets from a body's topology: every cylindrical face
-// becomes a hole at its axis XY (the face's representative point), drilled from the body's
-// top Z to its bottom Z. Inputs are the host's ReferenceKeys (face classification +
-// representative points) and RangeBox (extent), both in centimetres; outputs are
-// millimetres. Coaxial faces are de-duplicated.
-//
-// Milestone-1 assumptions, documented so callers know the envelope: holes are vertical
-// (Z-aligned) and through (top/bottom = body extent). Blind-hole depth and tilted axes
-// require per-face range boxes / work-plane transforms — later milestones.
+// FaceEvalFn evaluates a face's parameter range (when inputs is nil) or points+normals at UV pairs.
+type FaceEvalFn func(faceKey string, inputs []float64) (wire.FaceEvaluateResult, error)
+
+// DetectDrillTargets derives drill targets from a body's topology without face evaluation (legacy
+// fallback used when the host cannot evaluate cylindrical surfaces). Prefer DetectDrillTargetsWithEval.
 func DetectDrillTargets(refs wire.ReferenceKeysResult, rbox wire.BodyRangeBoxResult, bodyIndex int) ([]DrillTarget, error) {
+	return DetectDrillTargetsWithEval(refs, rbox, bodyIndex, nil)
+}
+
+// DetectDrillTargetsWithEval derives vertical internal-hole drill targets from a body's cylindrical
+// faces. When evalFn is provided, each cylinder is sampled via body.faceEvaluate to verify vertical
+// axis alignment (|axis.Z| >= 0.999), concavity (rejecting external bosses, shafts, and fillets),
+// exact axis XY centre, diameter, and per-face Z depth bounds (preserving blind holes) (#150).
+func DetectDrillTargetsWithEval(refs wire.ReferenceKeysResult, rbox wire.BodyRangeBoxResult, bodyIndex int, evalFn FaceEvalFn) ([]DrillTarget, error) {
 	if bodyIndex < 0 || bodyIndex >= len(refs.Bodies) {
 		return nil, fmt.Errorf("body index %d out of range (%d bodies)", bodyIndex, len(refs.Bodies))
 	}
 	if len(rbox.Min) < 3 || len(rbox.Max) < 3 {
 		return nil, fmt.Errorf("range box has no axis-aligned extent (min=%v max=%v)", rbox.Min, rbox.Max)
 	}
-	top := rbox.Max[2] * cmToMM
-	bottom := rbox.Min[2] * cmToMM
+	bodyTop := rbox.Max[2] * cmToMM
+	bodyBottom := rbox.Min[2] * cmToMM
 
 	var targets []DrillTarget
 	for _, face := range refs.Bodies[bodyIndex].Faces {
 		if face.Kind != "cylinder" || len(face.Point) < 3 {
 			continue
 		}
-		t := DrillTarget{X: face.Point[0] * cmToMM, Y: face.Point[1] * cmToMM, Top: top, Bottom: bottom}
-		if !containsHole(targets, t) {
-			targets = append(targets, t)
+		t, keep := classifyCylinderFace(face, bodyTop, bodyBottom, evalFn)
+		if !keep {
+			continue
 		}
+		targets = mergeOrAppendHole(targets, t)
 	}
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("body %d has no cylindrical faces to drill", bodyIndex)
+		return nil, fmt.Errorf("body %d has no vertical internal cylindrical holes to drill", bodyIndex)
 	}
 	return orderedHoles(targets), nil
 }
 
-// containsHole reports whether a coaxial hole is already present within holeDedupTol.
-func containsHole(targets []DrillTarget, t DrillTarget) bool {
-	for _, e := range targets {
-		if math.Hypot(e.X-t.X, e.Y-t.Y) <= holeDedupTol {
-			return true
+// classifyCylinderFace evaluates a cylindrical face when evalFn is available, returning (target, true)
+// only for vertical concave internal holes. Falls back to face.Point + body Z bounds when evalFn is nil
+// or cannot evaluate the face (#150).
+func classifyCylinderFace(face wire.TopologyRef, bodyTop, bodyBottom float64, evalFn FaceEvalFn) (DrillTarget, bool) {
+	fallback := DrillTarget{X: face.Point[0] * cmToMM, Y: face.Point[1] * cmToMM, Top: bodyTop, Bottom: bodyBottom}
+	if evalFn == nil || face.Key == "" {
+		return fallback, true
+	}
+	rng, err := evalFn(face.Key, nil)
+	if err != nil || len(rng.ParamRange) < 4 {
+		return fallback, true
+	}
+	uMin, vMin, uMax, vMax := rng.ParamRange[0], rng.ParamRange[1], rng.ParamRange[2], rng.ParamRange[3]
+	uMid := 0.5 * (uMin + uMax)
+	uAlt := uMin + 0.25*(uMax-uMin)
+	if math.Abs(uAlt-uMid) < 1e-6 {
+		uAlt = uMin + 0.75*(uMax-uMin)
+	}
+	vMid := 0.5 * (vMin + vMax)
+	res, err := evalFn(face.Key, []float64{uMid, vMin, uMid, vMax, uMid, vMid, uAlt, vMid})
+	if err != nil || len(res.Points) < 12 || len(res.Normals) < 12 {
+		return fallback, true
+	}
+	return extractConcaveVerticalHole(res.Points, res.Normals)
+}
+
+// extractConcaveVerticalHole checks the 4 evaluated (point, normal) samples at (uMid,vMin),
+// (uMid,vMax), (uMid,vMid), (uAlt,vMid) for a vertical concave cylinder and returns its exact
+// axis XY, Z bounds, and diameter in millimetres (#150).
+func extractConcaveVerticalHole(pts, nrms []float64) (DrillTarget, bool) {
+	// Axis along V from sample 0 (uMid,vMin) to sample 1 (uMid,vMax).
+	ax, ay, az := pts[3]-pts[0], pts[4]-pts[1], pts[5]-pts[2]
+	aLen := math.Sqrt(ax*ax + ay*ay + az*az)
+	if aLen < 1e-9 || math.Abs(az/aLen) < 0.999 {
+		return DrillTarget{}, false // horizontal or tilted cylinder
+	}
+	// Intersect outward normal rays in XY at sample 2 (uMid,vMid) and sample 3 (uAlt,vMid).
+	p2x, p2y, n2x, n2y := pts[6], pts[7], nrms[6], nrms[7]
+	p3x, p3y, n3x, n3y := pts[9], pts[10], nrms[9], nrms[10]
+	det := n2y*n3x - n2x*n3y
+	if math.Abs(det) < 1e-6 {
+		return DrillTarget{}, false // degenerate normal pair
+	}
+	dx, dy := p3x-p2x, p3y-p2y
+	t := (dx*(-n3y) - dy*(-n3x)) / det
+	if t <= 0 {
+		return DrillTarget{}, false // convex external boss, shaft, or fillet
+	}
+	z0, z1 := pts[2]*cmToMM, pts[5]*cmToMM
+	if z0 > z1 {
+		z0, z1 = z1, z0
+	}
+	return DrillTarget{
+		X:        (p2x + t*n2x) * cmToMM,
+		Y:        (p2y + t*n2y) * cmToMM,
+		Top:      z1,
+		Bottom:   z0,
+		Diameter: 2 * t * cmToMM,
+	}, true
+}
+
+// mergeOrAppendHole merges coaxial cylinder faces (e.g. split half-cylinders of one hole) by
+// unioning their Z span and preserving diameter (#150).
+func mergeOrAppendHole(targets []DrillTarget, t DrillTarget) []DrillTarget {
+	for i := range targets {
+		if math.Hypot(targets[i].X-t.X, targets[i].Y-t.Y) <= holeDedupTol {
+			if t.Top > targets[i].Top {
+				targets[i].Top = t.Top
+			}
+			if t.Bottom < targets[i].Bottom {
+				targets[i].Bottom = t.Bottom
+			}
+			if t.Diameter > targets[i].Diameter {
+				targets[i].Diameter = t.Diameter
+			}
+			return targets
 		}
 	}
-	return false
+	return append(targets, t)
 }

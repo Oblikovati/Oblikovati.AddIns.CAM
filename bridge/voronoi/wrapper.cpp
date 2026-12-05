@@ -13,11 +13,18 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 
 namespace
 {
 using builder_type = boost::polygon::voronoi_builder<std::int32_t>;
 using diagram_type = boost::polygon::voronoi_diagram<double>;
+
+static bool fitsInt32(long long v)
+{
+    return v >= std::numeric_limits<std::int32_t>::min() &&
+           v <= std::numeric_limits<std::int32_t>::max();
+}
 }  // namespace
 
 extern "C" int obk_voronoi_build(const long long *points, int npoints,
@@ -30,10 +37,17 @@ extern "C" int obk_voronoi_build(const long long *points, int npoints,
     try {
         builder_type vb;
         for (int i = 0; i < npoints; ++i) {
+            if (!fitsInt32(points[2 * i]) || !fitsInt32(points[2 * i + 1])) {
+                return -1;
+            }
             vb.insert_point(static_cast<std::int32_t>(points[2 * i]),
                             static_cast<std::int32_t>(points[2 * i + 1]));
         }
         for (int i = 0; i < nsegments; ++i) {
+            if (!fitsInt32(segments[4 * i]) || !fitsInt32(segments[4 * i + 1]) ||
+                !fitsInt32(segments[4 * i + 2]) || !fitsInt32(segments[4 * i + 3])) {
+                return -1;
+            }
             vb.insert_segment(static_cast<std::int32_t>(segments[4 * i]),
                               static_cast<std::int32_t>(segments[4 * i + 1]),
                               static_cast<std::int32_t>(segments[4 * i + 2]),

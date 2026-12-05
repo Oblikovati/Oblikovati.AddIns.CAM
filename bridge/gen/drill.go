@@ -23,6 +23,9 @@ type DrillParams struct {
 	RetractHeight *float64 // R plane; nil means retract to the start (top) Z
 	ChipBreak     bool     // emit G73 (chip-break, small retracts) instead of G83
 	FeedRetract   bool     // emit G85 (feed-out, for boring/reaming) instead of G81
+	TipAngleDeg   float64  // drill point included angle (degrees, e.g. 118); >0 with ToolDiameter adds tip-length compensation (#150)
+	ToolDiameter  float64  // tool diameter (mm) used for tip-length compensation
+	ExtraOffset   float64  // extra downward depth offset (mm) added to end.Z (#150)
 }
 
 // drillTolAbs/drillTolRel reproduce numpy.isclose(rtol=1e-05, atol=1e-06): a point is
@@ -51,10 +54,11 @@ func GenerateDrill(start, end gcode.Vector3, p DrillParams) ([]gcode.Command, er
 		return nil, err
 	}
 
+	targetZ := end.Z - drillTipOffset(p) - p.ExtraOffset
 	params := map[string]float64{
 		"X": start.X,
 		"Y": start.Y,
-		"Z": end.Z,
+		"Z": targetZ,
 		"R": start.Z,
 	}
 	if p.RetractHeight != nil {
@@ -66,6 +70,15 @@ func GenerateDrill(start, end gcode.Vector3, p DrillParams) ([]gcode.Command, er
 
 	name := selectDrillCycle(p, params)
 	return []gcode.Command{gcode.NewCommand(name, params)}, nil
+}
+
+// drillTipOffset computes the cone height of a drill tip so the full diameter reaches end.Z (#150).
+func drillTipOffset(p DrillParams) float64 {
+	if p.TipAngleDeg <= 0 || p.TipAngleDeg >= 180 || p.ToolDiameter <= 0 {
+		return 0
+	}
+	halfRad := (p.TipAngleDeg / 2) * math.Pi / 180
+	return (p.ToolDiameter / 2) / math.Tan(halfRad)
 }
 
 // selectDrillCycle picks the canned-cycle code and adds the cycle-specific address (P for
@@ -89,9 +102,16 @@ func selectDrillCycle(p DrillParams, params map[string]float64) string {
 	}
 }
 
-// validateDrill rejects the illegal parameter combinations and geometry (peck/dwell/
-// feed-retract are mutually exclusive; repeat ≥ 1; edge Z-aligned; start above end).
+// validateDrill rejects the illegal parameter combinations and geometry (negative peck/dwell;
+// peck/dwell/feed-retract mutually exclusive; repeat >= 1; R above end.Z; edge Z-aligned; start
+// above end) (#150).
 func validateDrill(start, end gcode.Vector3, p DrillParams) error {
+	if p.PeckDepth < 0 {
+		return fmt.Errorf("peck depth must be >= 0, got %g", p.PeckDepth)
+	}
+	if p.DwellTime < 0 {
+		return fmt.Errorf("dwell time must be >= 0, got %g", p.DwellTime)
+	}
 	if p.DwellTime > 0.0 && p.PeckDepth > 0.0 {
 		return errors.New("peck and dwell cannot be used together")
 	}
@@ -103,6 +123,9 @@ func validateDrill(start, end gcode.Vector3, p DrillParams) error {
 	}
 	if p.Repeat < 1 {
 		return fmt.Errorf("repeat must be 1 or greater, got %d", p.Repeat)
+	}
+	if p.RetractHeight != nil && *p.RetractHeight <= end.Z {
+		return fmt.Errorf("retract height %g must be above end Z %g", *p.RetractHeight, end.Z)
 	}
 	if !isClose(start.X-end.X, 0) || !isClose(start.Y-end.Y, 0) {
 		return fmt.Errorf("edge is not aligned with Z axis: start=%v end=%v (ΔX=%g ΔY=%g)",

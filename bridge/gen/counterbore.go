@@ -13,10 +13,11 @@ import (
 // the cut depth by helical annulus clearing (concentric helices from the wall inward) finished
 // with a flat circle, reusing the helix generator.
 type CounterboreParams struct {
-	Diameter     float64 // mm — recess diameter (> tool diameter)
-	ToolDiameter float64 // mm
-	Pitch        float64 // mm — helix drop per turn
-	StepOver     float64 // fraction of tool diameter between concentric helices (0..1); 0 → 0.5
+	Diameter      float64 // mm — recess diameter (> tool diameter)
+	ToolDiameter  float64 // mm
+	Pitch         float64 // mm — helix drop per turn
+	StepOver      float64 // fraction of tool diameter between concentric helices (0..1); 0 → 0.5
+	RetractHeight float64 // mm — clearance Z for inter-helix and exit retracts; <=top.Z defaults to top.Z+2 (#150)
 }
 
 // GenerateCounterbore clears a flat-bottom recess between the top and bottom centre points by
@@ -34,15 +35,19 @@ func GenerateCounterbore(top, bottom gcode.Vector3, p CounterboreParams) ([]gcod
 	if p.Pitch <= 0 {
 		return nil, fmt.Errorf("counterbore needs a positive pitch, got %g", p.Pitch)
 	}
+	retract := p.RetractHeight
+	if retract <= top.Z {
+		retract = top.Z + 2.0
+	}
 	return GenerateHelix(top, bottom, HelixParams{
 		OuterRadius:   outerR,
 		InnerRadius:   minPositive(toolR/2, outerR), // clear in toward the centre
 		Pitch:         p.Pitch,
 		Step:          counterboreStep(p.StepOver) * p.ToolDiameter,
 		ToolDiameter:  p.ToolDiameter,
-		RetractHeight: top.Z,
-		Direction:     HelixCW,
-		StartAt:       StartOutside,
+		RetractHeight: retract,
+		Direction:     HelixCCW,
+		StartAt:       StartInside,
 		FinishCircle:  true,
 		RampAngleRad:  1.5707963267948966, // π/2 — a vertical helix (plunge-limited by pitch)
 	})
