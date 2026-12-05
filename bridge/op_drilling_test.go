@@ -75,8 +75,8 @@ func TestDrillingExecute(t *testing.T) {
 	for i, c := range path.Commands {
 		names[i] = c.Name
 	}
-	// (Drilling), G0(Z15), G98 retract mode, [G0(XY) G81]x2 ordered (1,1) before (5,5), G80, G0(Z15).
-	want := []string{"(Drilling)", "G0", "G98", "G0", "G81", "G0", "G81", "G80", "G0"}
+	// (Drilling), G0(Z15), G98 retract mode, [G81]x2 modal ordered (1,1) before (5,5), G80, G0(Z15) (#150).
+	want := []string{"(Drilling)", "G0", "G98", "G81", "G81", "G80", "G0"}
 	if len(names) != len(want) {
 		t.Fatalf("command names = %v, want %v", names, want)
 	}

@@ -108,13 +108,15 @@ func (h helixState) halfArc(dx, z float64) gcode.Command {
 	})
 }
 
-// retract returns the move back to the retract height after one helix, nudged off the wall
-// for the centre-clearing or step-over cases.
+// retract returns the move back to the retract height after one helix, nudging off the finished
+// bore wall so the cutter never drags vertically along the wall (#150).
 func (h helixState) retract(r, lastStep float64) gcode.Command {
 	offset := 0.0
 	switch {
 	case lastStep == 0 && r <= h.toolRadius:
 		offset = -math.Min(h.toolRadius/2, r)
+	case lastStep == 0 && r > h.toolRadius:
+		offset = -math.Min(h.toolRadius/2, r/2)
 	case lastStep != 0 && h.startAt == StartInside:
 		offset = -math.Min(h.toolRadius/2, lastStep/2)
 	case lastStep != 0 && h.startAt == StartOutside && r > h.toolRadius:

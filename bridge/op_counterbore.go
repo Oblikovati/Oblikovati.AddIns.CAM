@@ -40,7 +40,12 @@ func (op *CounterboreOp) Execute(job *Job) (gcode.Path, error) {
 	for _, h := range orderedHoles(op.Holes) {
 		cmds, err := gen.GenerateCounterbore(
 			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top}, gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top - op.Depth},
-			gen.CounterboreParams{Diameter: op.Diameter, ToolDiameter: tc.Tool.Diameter, Pitch: op.Pitch},
+			gen.CounterboreParams{
+				Diameter:      op.Diameter,
+				ToolDiameter:  tc.Tool.Diameter,
+				Pitch:         op.Pitch,
+				RetractHeight: op.ClearanceHeight,
+			},
 		)
 		if err != nil {
 			return gcode.Path{}, fmt.Errorf("counterbore operation %q, hole at (%g,%g): %w", op.OpLabel, h.X, h.Y, err)

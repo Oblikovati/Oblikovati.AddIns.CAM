@@ -35,11 +35,19 @@ func (op *CountersinkOp) Execute(job *Job) (gcode.Path, error) {
 	if len(op.Holes) == 0 {
 		return gcode.Path{}, fmt.Errorf("countersink operation %q has no holes to countersink", op.OpLabel)
 	}
-	var cutting []gcode.Command
+	cutting := []gcode.Command{
+		gcode.NewCommand("G0", map[string]float64{"Z": op.ClearanceHeight}),
+	}
 	for _, h := range orderedHoles(op.Holes) {
 		cmds, err := gen.GenerateCountersink(
 			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top}, tc.HorizFeed*op.feedFactor(),
-			gen.CountersinkParams{Diameter: op.Diameter, ToolAngleDeg: op.ToolAngle, ToolDiameter: tc.Tool.Diameter},
+			gen.CountersinkParams{
+				Diameter:     op.Diameter,
+				ToolAngleDeg: op.ToolAngle,
+				ToolDiameter: tc.Tool.Diameter,
+				SafeZ:        op.SafeHeight,
+				VertFeed:     tc.VertFeed * op.feedFactor(),
+			},
 		)
 		if err != nil {
 			return gcode.Path{}, fmt.Errorf("countersink operation %q, hole at (%g,%g): %w", op.OpLabel, h.X, h.Y, err)
