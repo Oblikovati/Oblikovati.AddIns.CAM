@@ -43,10 +43,16 @@ func toolBitToCutterSpec(tb ToolBit) ocl.CutterSpec {
 		spec.Kind = ocl.CutterBall
 	case "bullnose", "torus":
 		spec.Kind = ocl.CutterBull
-		spec.CornerRadius = tb.Diameter / 4
+		spec.CornerRadius = tb.CornerRadius
+		if spec.CornerRadius <= 0 {
+			spec.CornerRadius = tb.Diameter / 4
+		}
 	case "vbit", "chamfer", "engraver":
 		spec.Kind = ocl.CutterCone
-		spec.AngleDeg = 90
+		spec.AngleDeg = tb.TipAngle
+		if spec.AngleDeg <= 0 {
+			spec.AngleDeg = 90
+		}
 	default:
 		spec.Kind = ocl.CutterCyl
 	}
