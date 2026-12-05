@@ -172,7 +172,8 @@ func appendFaceTriangles(tris []ocl.Triangle, face [][3]float64) []ocl.Triangle 
 	}
 	for len(idx) > 3 {
 		clipped := false
-		for i := range idx {
+		for step := 1; step <= len(idx); step++ {
+			i := step % len(idx)
 			prev := idx[(i+len(idx)-1)%len(idx)]
 			curr := idx[i]
 			next := idx[(i+1)%len(idx)]
