@@ -130,7 +130,6 @@ func (e *Engine) syncJobTools() {
 func (e *Engine) addToolAction(shape string) (*JobResult, error) {
 	e.mu.Lock()
 	e.library.add(newTool(shape))
-	e.toolEdits = nil
 	e.mu.Unlock()
 	e.syncJobTools()
 	_ = e.SaveToolLibrary()
@@ -144,8 +143,11 @@ func (e *Engine) addToolAction(shape string) (*JobResult, error) {
 
 func (e *Engine) removeToolAction() (*JobResult, error) {
 	e.mu.Lock()
+	removedIdx := len(e.library.Tools) - 1
 	removed := e.library.removeLast()
-	e.toolEdits = nil
+	if removed && e.toolEdits != nil {
+		delete(e.toolEdits, removedIdx)
+	}
 	e.mu.Unlock()
 	if !removed {
 		return &JobResult{Summary: "CAM: tool library is empty (the primary end mill always stays)."}, nil

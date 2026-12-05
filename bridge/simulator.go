@@ -153,6 +153,14 @@ func (e *Engine) closeSimAction() (*JobResult, error) {
 	return &JobResult{Summary: "CAM: simulator closed."}, nil
 }
 
+// Shutdown stops any active simulator playback goroutine when the add-in deactivates (#157).
+func (e *Engine) Shutdown() {
+	e.mu.Lock()
+	e.simRunning = false
+	e.simGen++
+	e.mu.Unlock()
+}
+
 func (e *Engine) simTick(gen int) {
 	ticker := time.NewTicker(simTickInterval)
 	defer ticker.Stop()

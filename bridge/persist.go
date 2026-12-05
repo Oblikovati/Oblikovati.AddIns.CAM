@@ -67,6 +67,8 @@ func (e *Engine) LoadToolLibrary() error {
 type jobDoc struct {
 	GeometryTolerance float64          `json:"geometryTolerance"`
 	PostProcessor     string           `json:"postProcessor"`
+	ModelBodies       []int            `json:"modelBodies,omitempty"`
+	Stock             Stock            `json:"stock,omitempty"`
 	Tools             []ToolController `json:"tools"`
 	Operations        []opDoc          `json:"operations"`
 }
@@ -175,7 +177,13 @@ type dressupDoc struct {
 
 // MarshalJob serialises a job's configuration to JSON (excluding resolved geometry).
 func MarshalJob(job *Job) (string, error) {
-	doc := jobDoc{GeometryTolerance: job.GeometryTolerance, PostProcessor: job.PostProcessor, Tools: job.Tools}
+	doc := jobDoc{
+		GeometryTolerance: job.GeometryTolerance,
+		PostProcessor:     job.PostProcessor,
+		ModelBodies:       job.ModelBodies,
+		Stock:             job.Stock,
+		Tools:             job.Tools,
+	}
 	for _, op := range job.Operations {
 		d, err := toOpDoc(op)
 		if err != nil {
@@ -191,8 +199,7 @@ func MarshalJob(job *Job) (string, error) {
 }
 
 // UnmarshalJob rebuilds a job's configuration from JSON. The reconstructed operations carry
-// their parameters but no geometry (Holes/Boundary) — the engine re-resolves that from the
-// part before running them.
+// their parameters, Stock, and ModelBodies (#157).
 func UnmarshalJob(s string) (*Job, error) {
 	var doc jobDoc
 	if err := json.Unmarshal([]byte(s), &doc); err != nil {
@@ -201,6 +208,8 @@ func UnmarshalJob(s string) (*Job, error) {
 	job := NewJob()
 	job.GeometryTolerance = doc.GeometryTolerance
 	job.PostProcessor = doc.PostProcessor
+	job.ModelBodies = doc.ModelBodies
+	job.Stock = doc.Stock
 	job.Tools = doc.Tools
 	for _, d := range doc.Operations {
 		op, err := fromOpDoc(d)
@@ -451,7 +460,16 @@ func (e *Engine) LoadJob() (*Job, error) {
 	if !ok {
 		return nil, fmt.Errorf("CAM job attribute is not a string value")
 	}
-	return UnmarshalJob(payload)
+	job, err := UnmarshalJob(payload)
+	if err != nil {
+		return nil, err
+	}
+	if job.PostProcessor != "" {
+		e.mu.Lock()
+		e.postName = job.PostProcessor
+		e.mu.Unlock()
+	}
+	return job, nil
 }
 
 // activeDocumentID returns the id of the active document, erroring when none is open.

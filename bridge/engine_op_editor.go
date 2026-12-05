@@ -172,6 +172,7 @@ func parseOpChoice(value string) int {
 }
 
 func (e *Engine) regenerateAction() (*JobResult, error) {
+	e.syncJobTools()
 	e.mu.Lock()
 	job := e.lastJob
 	e.mu.Unlock()
