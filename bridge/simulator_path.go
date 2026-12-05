@@ -21,8 +21,8 @@ func toolpathFromGCode(gcodeText string) []gcode.Vector3 {
 }
 
 // motionWithKinds returns the motion polyline (mm) and, aligned to it, whether each point was
-// reached by a cutting move (feed) rather than a rapid — so the playback overlay can colour rapids
-// and cuts distinctly. feed[i] describes the move into points[i]; feed[0] is the first move's kind.
+// reached by a cutting move (feed) rather than a rapid — interpolating G2/G3 arcs/helices and
+// respecting modal motion, G20/G21 units, and G90/G91 positioning (#158).
 func motionWithKinds(gcodeText string) ([]gcode.Vector3, []bool) {
 	cmds := make([]gcode.Command, 0)
 	for _, line := range strings.Split(gcodeText, "\n") {
@@ -31,14 +31,94 @@ func motionWithKinds(gcodeText string) ([]gcode.Vector3, []bool) {
 	var points []gcode.Vector3
 	var feed []bool
 	var cur gcode.Vector3
+	modalMotion := ""
+	unitScale := 1.0 // 1.0 for G21 mm, 25.4 for G20 inches
+	incremental := false
 	for _, cmd := range gcode.ExpandCannedCycles(gcode.NewPath(cmds)).Commands {
-		cur = applyAxes(cur, cmd)
-		if isMotionCommand(cmd.Name) {
-			points = append(points, cur)
-			feed = append(feed, isFeedMove(cmd.Name))
+		switch cmd.Name {
+		case "G20":
+			unitScale = 25.4
+			continue
+		case "G21":
+			unitScale = 1.0
+			continue
+		case "G90":
+			incremental = false
+			continue
+		case "G91":
+			incremental = true
+			continue
 		}
+		eff := cmd
+		if isMotionCommand(cmd.Name) {
+			modalMotion = cmd.Name
+		} else if cmd.Name == "" && modalMotion != "" && hasAnyAxis(cmd) {
+			eff.Name = modalMotion
+		}
+		next := applyAxesScaled(cur, eff, unitScale, incremental)
+		if isMotionCommand(eff.Name) {
+			isFeed := isFeedMove(eff.Name)
+			if len(points) > 0 && (eff.Name == "G2" || eff.Name == "G3" || eff.Name == "G02" || eff.Name == "G03") {
+				scaledCmd := scaleArcOffsets(eff, unitScale)
+				for _, pt := range interpolateArcPoints(cur, next, scaledCmd, 0.5) {
+					points = append(points, pt)
+					feed = append(feed, isFeed)
+				}
+			} else {
+				points = append(points, next)
+				feed = append(feed, isFeed)
+			}
+		}
+		cur = next
 	}
 	return points, feed
+}
+
+func hasAnyAxis(c gcode.Command) bool {
+	_, hx := c.Params["X"]
+	_, hy := c.Params["Y"]
+	_, hz := c.Params["Z"]
+	return hx || hy || hz
+}
+
+func applyAxesScaled(cur gcode.Vector3, cmd gcode.Command, scale float64, inc bool) gcode.Vector3 {
+	if x, ok := cmd.Params["X"]; ok {
+		if inc {
+			cur.X += x * scale
+		} else {
+			cur.X = x * scale
+		}
+	}
+	if y, ok := cmd.Params["Y"]; ok {
+		if inc {
+			cur.Y += y * scale
+		} else {
+			cur.Y = y * scale
+		}
+	}
+	if z, ok := cmd.Params["Z"]; ok {
+		if inc {
+			cur.Z += z * scale
+		} else {
+			cur.Z = z * scale
+		}
+	}
+	return cur
+}
+
+func scaleArcOffsets(cmd gcode.Command, scale float64) gcode.Command {
+	if scale == 1.0 {
+		return cmd
+	}
+	p := make(map[string]float64, len(cmd.Params))
+	for k, v := range cmd.Params {
+		if k == "I" || k == "J" || k == "K" {
+			p[k] = v * scale
+		} else {
+			p[k] = v
+		}
+	}
+	return gcode.NewCommand(cmd.Name, p)
 }
 
 // isMotionCommand reports whether a G-code name is a rapid or feed move (incl. leading-zero forms).
