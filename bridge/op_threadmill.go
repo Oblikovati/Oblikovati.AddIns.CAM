@@ -15,10 +15,13 @@ import (
 // without a tap.
 type ThreadMillOp struct {
 	OpBase
-	MajorDiameter float64 // mm — nominal thread diameter
-	Pitch         float64 // mm — thread lead (axial advance per turn)
+	MajorDiameter float64 // mm — nominal major thread diameter
+	MinorDiameter float64 // mm — minor thread diameter (pilot hole for internal; root for external) (#151)
+	Pitch         float64 // mm — exact thread lead (axial advance per revolution)
 	Internal      bool    // internal (in a hole) vs external (on a boss)
+	LeftHand      bool    // false → right-hand thread; true → left-hand thread (#151)
 	Climb         bool    // climb vs conventional milling
+	Passes        int     // radial step-in passes (>=1) (#151)
 	Holes         []DrillTarget
 }
 
@@ -27,8 +30,8 @@ func (op *ThreadMillOp) Features() FeatureFlag {
 	return FeatureTool | FeatureDepths | FeatureHeights | FeatureBaseGeometry
 }
 
-// Execute generates the thread-milling toolpath for each hole: a helical thread of the major
-// diameter cut from the hole top to its bottom, retracting to the clearance plane between holes.
+// Execute generates the thread-milling toolpath for each hole, respecting OpBase StartDepth /
+// FinalDepth fallback, thread handedness, and clearance height (#151).
 func (op *ThreadMillOp) Execute(job *Job) (gcode.Path, error) {
 	tc, err := op.resolveTool(job)
 	if err != nil {
@@ -39,11 +42,19 @@ func (op *ThreadMillOp) Execute(job *Job) (gcode.Path, error) {
 	}
 	var cutting []gcode.Command
 	for _, h := range orderedHoles(op.Holes) {
+		top, bottom := resolveHoleDepths(h, op.OpBase, 0)
 		cmds, err := gen.GenerateThreadMill(
-			gcode.Vector3{X: h.X, Y: h.Y, Z: h.Top}, gcode.Vector3{X: h.X, Y: h.Y, Z: h.Bottom},
+			gcode.Vector3{X: h.X, Y: h.Y, Z: top}, gcode.Vector3{X: h.X, Y: h.Y, Z: bottom},
 			gen.ThreadMillParams{
-				MajorRadius: op.MajorDiameter / 2, ToolRadius: tc.Tool.Diameter / 2,
-				Pitch: op.Pitch, Internal: op.Internal, Climb: op.Climb, RetractHeight: op.ClearanceHeight,
+				MajorRadius:   op.MajorDiameter / 2,
+				MinorRadius:   op.MinorDiameter / 2,
+				ToolRadius:    tc.Tool.Diameter / 2,
+				Pitch:         op.Pitch,
+				Internal:      op.Internal,
+				LeftHand:      op.LeftHand,
+				Climb:         op.Climb,
+				Passes:        op.Passes,
+				RetractHeight: op.ClearanceHeight,
 			})
 		if err != nil {
 			return gcode.Path{}, fmt.Errorf("thread mill operation %q, hole at (%g,%g): %w", op.OpLabel, h.X, h.Y, err)
