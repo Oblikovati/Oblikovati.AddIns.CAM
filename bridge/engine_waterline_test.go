@@ -43,19 +43,20 @@ func TestRunWaterlineJob(t *testing.T) {
 	}
 }
 
-// TestWaterlineUsesOffsetSurface checks the waterline op derives its tool-centre contours from the
-// EXACT offset surface (brep.offsetFaces, then sectioning) rather than the drop-cutter heightfield.
-func TestWaterlineUsesOffsetSurface(t *testing.T) {
+// TestWaterlineUsesOCLNotOffsetFaces checks that waterline uses the OpenCAMLib drop-cutter
+// heightfield and never calls untrimmed brep.offsetFaces (avoiding +ballRadius shift and transient
+// BRep handle leaks) (#152).
+func TestWaterlineUsesOCLNotOffsetFaces(t *testing.T) {
 	h := &surfaceHost{}
 	res, err := NewEngine(h).WithSurfacer(coneSurfacer{peak: 20}).RunWaterlineJobOnHost(0)
 	if err != nil {
 		t.Fatalf("RunWaterlineJobOnHost: %v", err)
 	}
-	if !h.called(wire.MethodBrepOffsetFaces) {
-		t.Error("waterline should offset the part surface via brep.offsetFaces")
+	if h.called(wire.MethodBrepOffsetFaces) {
+		t.Error("waterline must not call untrimmed brep.offsetFaces")
 	}
 	if res.GCodeLines == 0 {
-		t.Error("waterline from the offset surface produced no toolpath")
+		t.Error("waterline produced no toolpath")
 	}
 }
 

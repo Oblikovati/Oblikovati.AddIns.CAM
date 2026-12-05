@@ -30,10 +30,18 @@ func (h *Heightfield) Contour(level float64) [][][2]float64 {
 	if h.NX < 2 || h.NY < 2 {
 		return nil
 	}
-	// Nudge the level off any exact node value: a corner with z == level would otherwise be
-	// ambiguously "inside" and place a crossing exactly on the node, where several cells meet
-	// and the chain fragments. An offset far below the grid step keeps the contour in place.
-	level += 1e-7
+	// Nudge the level slightly off exact node values without pushing it above the field peak (#152).
+	zMax := math.Inf(-1)
+	for _, v := range h.Z {
+		if !math.IsNaN(v) && v > zMax {
+			zMax = v
+		}
+	}
+	if level >= zMax-1e-6 {
+		level -= 1e-7
+	} else {
+		level += 1e-7
+	}
 	var segs [][2][2]float64
 	for i := 0; i < h.NX-1; i++ {
 		for j := 0; j < h.NY-1; j++ {

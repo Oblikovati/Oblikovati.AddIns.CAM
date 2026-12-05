@@ -22,28 +22,33 @@ import (
 	"unsafe"
 )
 
-// DropCutter drops a ball-nose cutter (diameter, length in mm) along the given XY scan lines
-// over the triangle mesh, following the surface down to minZ and sampling each pass at the
-// given step. It returns the cutter-location points grouped per scan line. Backed by
-// OpenCAMLib's PathDropCutter.
+// DropCutter drops a ball-nose cutter along the given XY scan lines over the triangle mesh.
 func DropCutter(tris []Triangle, diameter, length, minZ, sampling float64, lines []ScanLine) ([][]Point3, error) {
+	return DropCutterWithSpec(tris, CutterSpec{Kind: CutterBall, Diameter: diameter, Length: length}, minZ, sampling, 0, lines)
+}
+
+// DropCutterWithSpec drops the specified cutter (ball, cylindrical, bull-nose, or cone) along
+// the XY scan lines over the triangle mesh, optionally reducing colinear points via LineCLFilter
+// when filterTol > 0 (#152, #153).
+func DropCutterWithSpec(tris []Triangle, spec CutterSpec, minZ, sampling, filterTol float64, lines []ScanLine) ([][]Point3, error) {
 	if len(tris) == 0 {
 		return nil, fmt.Errorf("ocl: empty mesh (no triangles)")
 	}
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("ocl: no scan lines to drop")
 	}
-	if diameter <= 0 || sampling <= 0 {
-		return nil, fmt.Errorf("ocl: diameter %g and sampling %g must be positive", diameter, sampling)
+	if spec.Diameter <= 0 || sampling <= 0 {
+		return nil, fmt.Errorf("ocl: diameter %g and sampling %g must be positive", spec.Diameter, sampling)
 	}
 	flatT := flattenTriangles(tris)
 	flatS := flattenLines(lines)
 
 	var outXYZ *C.double
 	var outCounts *C.int
-	n := C.obk_ocl_drop_lines(
+	n := C.obk_ocl_drop_lines_cutter(
 		(*C.double)(&flatT[0]), C.int(len(tris)),
-		C.double(diameter), C.double(length), C.double(minZ), C.double(sampling),
+		C.int(spec.Kind), C.double(spec.Diameter), C.double(spec.CornerRadius), C.double(spec.AngleDeg), C.double(spec.Length),
+		C.double(minZ), C.double(sampling), C.double(filterTol),
 		(*C.double)(&flatS[0]), C.int(len(lines)),
 		&outXYZ, &outCounts)
 	if n < 0 {
