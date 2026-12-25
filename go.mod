@@ -14,7 +14,7 @@ module oblikovati.org/cam
 
 go 1.27.0
 
-require oblikovati.org/api v0.171.0
+require oblikovati.org/api v0.172.0
 
 require (
 	github.com/bitfield/gotestdox v0.2.2 // indirect
